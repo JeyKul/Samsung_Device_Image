@@ -1,0 +1,8 @@
+name = "samsung-device-image"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+
+[[rules]]
+type = "Text"
+globs = ["**/*.html"]
+fallthrough = true

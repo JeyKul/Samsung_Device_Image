@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Samsung Device Image</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --fg: #1b1d21; --muted: #5d6470; --card: #ffffff;
+    --line: #d9dde3; --accent: #1259c3; --accent-fg: #ffffff; --err: #b3261e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #121418; --fg: #e8eaee; --muted: #9aa3af; --card: #1b1e24;
+      --line: #2c313a; --accent: #6ea2ff; --accent-fg: #0d1117; --err: #f2b8b5;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 32px 16px 48px; }
+  h1 { font-size: 1.6rem; margin: 0 0 4px; }
+  p.lead { color: var(--muted); margin: 0 0 24px; }
+  form { display: flex; gap: 8px; flex-wrap: wrap; }
+  input { flex: 1 1 220px; padding: 10px 12px; font: inherit; color: var(--fg);
+          background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+  button { padding: 10px 18px; font: inherit; font-weight: 600; border: 0; border-radius: 8px;
+           background: var(--accent); color: var(--accent-fg); cursor: pointer; }
+  button:disabled { opacity: .6; cursor: progress; }
+  #status { min-height: 1.5em; margin: 16px 0; color: var(--muted); }
+  #status.err { color: var(--err); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
+  figure { margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+           padding: 16px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+  figure img { max-width: 100%; height: auto; background: #fff; border-radius: 8px; }
+  figcaption { font-size: .9rem; color: var(--muted); text-align: center; }
+  .hint { font-size: .9rem; color: var(--muted); margin-top: 20px; }
+  code { font-size: .9em; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Samsung Device Image</h1>
+  <p class="lead">Official product images of Galaxy devices, as Samsung's Settings app shows them.
+    Enter a model number, then right-click an image and choose <em>Save image as…</em></p>
+
+  <form id="f">
+    <input id="model" name="model" placeholder="Model number, e.g. SM-T970" autocomplete="off"
+           autocapitalize="characters" spellcheck="false" required pattern="[A-Za-z0-9-]{4,20}">
+    <button id="go" type="submit">Get images</button>
+  </form>
+  <div id="status" role="status"></div>
+  <div class="grid" id="out"></div>
+  <p class="hint">The model number is on the box, under Settings → About, or on the back of the device
+    (<code>SM-XXXX</code>). Images come from Samsung's servers and are Samsung's.</p>
+</main>
+<script>
+const f = document.getElementById('f'), go = document.getElementById('go');
+const st = document.getElementById('status'), out = document.getElementById('out');
+const model = document.getElementById('model');
+const q = new URLSearchParams(location.search).get('model');
+if (q) model.value = q;
+
+function status(text, err) { st.textContent = text; st.className = err ? 'err' : ''; }
+
+async function lookup(m) {
+  out.replaceChildren();
+  status('Asking Samsung…');
+  go.disabled = true;
+  try {
+    const r = await fetch('api/product?model=' + encodeURIComponent(m));
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    if (!j.images.length) throw new Error('Samsung has no images for ' + m);
+    status(j.marketingName + ' (' + j.modelCode + (j.color ? ', colour ' + j.color : '') + ')');
+    for (const im of j.images) {
+      const fig = document.createElement('figure');
+      const img = document.createElement('img');
+      img.src = im.url;
+      img.alt = j.marketingName + ' ' + im.name;
+      img.loading = 'lazy';
+      const cap = document.createElement('figcaption');
+      cap.textContent = im.name.replace(/_/g, ' ') + ' · ' + Math.round(im.size / 1024) + ' KB';
+      fig.append(img, cap);
+      out.append(fig);
+    }
+    history.replaceState(null, '', '?model=' + encodeURIComponent(m));
+  } catch (e) {
+    status(e.message, true);
+  } finally {
+    go.disabled = false;
+  }
+}
+
+f.addEventListener('submit', ev => {
+  ev.preventDefault();
+  lookup(model.value.trim().toUpperCase());
+});
+if (q) lookup(q.trim().toUpperCase());
+</script>
+</body>
+</html>
