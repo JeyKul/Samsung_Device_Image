@@ -87,13 +87,17 @@ async function post(path, body) {
 }
 
 // {colour code: product} for every colour Samsung has images of. There is no
-// listing call; colour codes are the two letters after the model in the full
-// product code (SM-T970NZKA: ZK) and all seen start with Z, so all 26 are asked
-// for in one request (the limit is below the 676 two-letter codes).
+// listing call. Colour codes are two letters (SM-S918BZKWXSP: ZK; one market's
+// code for a colour can differ from another's, e.g. a Tab S7+ in Mystic Black
+// is ZK or DB), so all 676 are asked for in batches of 100, the most one
+// request takes, in parallel.
 async function colours(model) {
-  const pairs = [...LETTERS].map(c => ({ modelName: model, color: 'Z' + c }));
-  const j = await post('/pki/v2/products/fetch-by-model-names-and-colors', { modelNamesAndColors: pairs });
-  let found = (j.products || {})[model] || {};
+  const codes = [...LETTERS].flatMap(a => [...LETTERS].map(b => a + b));
+  const batches = [];
+  for (let i = 0; i < codes.length; i += 100) batches.push(codes.slice(i, i + 100));
+  const results = await Promise.all(batches.map(b => post('/pki/v2/products/fetch-by-model-names-and-colors',
+    { modelNamesAndColors: b.map(c => ({ modelName: model, color: c })) })));
+  let found = Object.assign({}, ...results.map(j => (j.products || {})[model] || {}));
   if (!Object.keys(found).length) {
     const d = ((await post('/pki/v2/products/fetch', { modelNames: [model] })).products || {})[model];
     if (d) found = { [d.color || 'ZZ']: d };

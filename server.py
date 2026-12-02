@@ -97,16 +97,19 @@ class Samsung:
     def colours(self, model):
         """{colour code: product} for every colour Samsung has images of.
 
-        There is no listing call; colour codes are the two letters after the
-        model in the full product code (SM-T970NZKA: ZK), and every one seen
-        starts with Z, so all 26 are asked for in one request (its limit is
-        below the 676 two-letter codes)."""
+        There is no listing call. Colour codes are two letters (SM-S918BZKWXSP:
+        ZK; one market's code for a colour can differ from another's, e.g. a
+        Tab S7+ in Mystic Black is ZK or DB), so all 676 are asked for in
+        batches of 100, the most one request takes."""
         with self.lock:
             if model not in self.products:
-                pairs = [{'modelName': model, 'color': 'Z' + c} for c in string.ascii_uppercase]
-                j = self._post('/pki/v2/products/fetch-by-model-names-and-colors',
-                               {'modelNamesAndColors': pairs})
-                found = (j.get('products') or {}).get(model) or {}
+                codes = [a + b for a in string.ascii_uppercase for b in string.ascii_uppercase]
+                found = {}
+                for i in range(0, len(codes), 100):
+                    pairs = [{'modelName': model, 'color': c} for c in codes[i:i + 100]]
+                    j = self._post('/pki/v2/products/fetch-by-model-names-and-colors',
+                                   {'modelNamesAndColors': pairs})
+                    found.update((j.get('products') or {}).get(model) or {})
                 if not found:
                     # no colour variants known: the model's default product
                     d = (self._post('/pki/v2/products/fetch', {'modelNames': [model]})

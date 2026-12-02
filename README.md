@@ -123,13 +123,21 @@ POST {odm}/pki/v2/products/fetch-by-model-names-and-colors
    "products": {"SM-T970": {"ZS": {"modelCode": "SM-T970NZSAEUF", "images": [...]}, ...}}}
 ```
 
-The colour code is the two letters after the model in the full product code
-(`SM-T970NZKA` → `ZK` Mystic Black; the Tab S7+ also has `ZS` silver and `ZN`
-bronze). There is no call that lists a model's colours, so this project asks
-for all 26 `Z?` codes in one request; every colour seen so far starts with Z,
-and all 676 two-letter codes exceed the request's limit ("maximum number of
-model codes"). `/pki/v2/products/fetch` with `{"modelNames": [...]}` gives the
-default colour in the same format.
+The colour code is two letters of the device's full product code, right after
+the model (`SM-S918BZKWXSP` → `ZK`) or after one more letter on some tablets
+(`SM-T970NDBEEUX` → `DB`). One colour can have different codes in different
+markets: a Tab S7+ in Mystic Black is `ZK` or `DB`. There is no call that lists
+a model's colours, so this project asks for all 676 two-letter codes in batches
+of 100, the most one request takes (above that: "You may have exceeded the
+maximum number of model codes"). `/pki/v2/products/fetch` with
+`{"modelNames": [...]}` gives the default colour in the same format.
+
+### Where a device keeps its colour
+
+Samsung writes each device's full product code at the factory into its EFS
+partition: `sec_efs` (mounted as `/efs`), file `imei/prodcode.dat`, with a copy
+in `param`. One UI exposes it as the `ril.product_code` property, which
+Settings reads; its colour code is what Settings asks SCPM for.
 
 ### 4. The image
 
