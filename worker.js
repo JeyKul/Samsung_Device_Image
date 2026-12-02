@@ -1,4 +1,4 @@
-// Samsung Device Image as a Cloudflare Worker: serves index.html, /api/product and /img/...
+// Samsung Device Image as a Cloudflare Worker: serves index.html, /api/product and /img/MODEL/COLOUR/TYPE.png
 // Same flow as server.py (see README.md). Deploy: npx wrangler deploy
 import page from './index.html';
 
@@ -9,6 +9,7 @@ const DOS_SDK = '1.0.0807';
 const CLIENT_MODEL = 'SM-T970', BUILD = 'T970XXS7DXH1', SDK = '30', RELEASE = '11';
 const CSC = 'DBT', CC3 = 'DEU';
 const MODEL_RE = /^[A-Z0-9-]{4,20}$/;
+const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
 const ua = (lib, ver) =>
   `${CLIENT_MODEL}; ${BUILD}; com.samsung.android.scpm=${APP_VERSION}; android sdk=${SDK}, sw=${RELEASE}; ${lib}=${ver};`;
@@ -79,12 +80,25 @@ async function samsung(path, init = {}) {
   throw new Error('Samsung refused the token');
 }
 
-async function product(model) {
-  const r = await samsung('/pki/v1/products/fetch', {
-    method: 'POST', body: JSON.stringify({ modelCodes: [model] }),
-  });
+async function post(path, body) {
+  const r = await samsung(path, { method: 'POST', body: JSON.stringify(body) });
   if (!r.ok) throw new Error(`product lookup failed (${r.status})`);
-  return ((await r.json()).products || [])[0] || null;
+  return r.json();
+}
+
+// {colour code: product} for every colour Samsung has images of. There is no
+// listing call; colour codes are the two letters after the model in the full
+// product code (SM-T970NZKA: ZK) and all seen start with Z, so all 26 are asked
+// for in one request (the limit is below the 676 two-letter codes).
+async function colours(model) {
+  const pairs = [...LETTERS].map(c => ({ modelName: model, color: 'Z' + c }));
+  const j = await post('/pki/v2/products/fetch-by-model-names-and-colors', { modelNamesAndColors: pairs });
+  let found = (j.products || {})[model] || {};
+  if (!Object.keys(found).length) {
+    const d = ((await post('/pki/v2/products/fetch', { modelNames: [model] })).products || {})[model];
+    if (d) found = { [d.color || 'ZZ']: d };
+  }
+  return found;
 }
 
 const json = (code, obj) => new Response(JSON.stringify(obj), {
@@ -100,31 +114,40 @@ export default {
 
       if (url.pathname === '/api/product') {
         const model = (url.searchParams.get('model') || '').trim().toUpperCase();
+        let colour = (url.searchParams.get('color') || '').trim().toUpperCase();
         if (!MODEL_RE.test(model)) return json(400, { error: 'Enter a model number such as SM-T970' });
-        const p = await product(model);
-        if (!p) return json(404, { error: `Samsung has no product data for ${model}` });
+        const cols = await colours(model);
+        const codes = Object.keys(cols).sort();
+        if (!codes.length) return json(404, { error: `Samsung has no product data for ${model}` });
+        if (!cols[colour]) colour = cols.ZK ? 'ZK' : codes[0];
+        const p = cols[colour];
+        const smallest = imgs => [...imgs].sort((a, b) => a.file.size - b.file.size)[0];
         const imgs = [...(p.images || [])].sort((a, b) => b.file.size - a.file.size);
         return json(200, {
-          modelCode: p.modelCode || model, marketingName: p.marketingName || model, color: p.color,
+          modelCode: p.modelCode || model, model, marketingName: p.marketingName || model, color: colour,
+          colors: codes.map(c => ({
+            code: c,
+            thumb: (cols[c].images || []).length ? `img/${model}/${c}/${smallest(cols[c].images).type}.png` : null,
+          })),
           images: imgs.map(i => ({ type: i.type, name: i.name, size: i.file.size,
-                                   url: `img/${model}/${i.type}.png` })),
+                                   url: `img/${model}/${colour}/${i.type}.png` })),
         });
       }
 
-      const m = url.pathname.match(/^\/img\/([A-Z0-9-]{4,20})\/([0-9]+)\.png$/);
+      const m = url.pathname.match(/^\/img\/([A-Z0-9-]{4,20})\/([A-Z]{2})\/([0-9]+)\.png$/);
       if (m) {
         const cache = caches.default;
         const hit = await cache.match(request);
         if (hit) return hit;
-        const p = await product(m[1]);
-        const it = p && (p.images || []).find(i => i.type === m[2]);
+        const p = (await colours(m[1]))[m[2]];
+        const it = p && (p.images || []).find(i => i.type === m[3]);
         if (!it) return json(404, { error: 'no such image' });
         const r = await samsung(it.file.downloadApi);
         if (!r.ok) return json(502, { error: `image download failed (${r.status})` });
         const res = new Response(r.body, {
           headers: {
             'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400',
-            'Content-Disposition': `inline; filename="${m[1]}_${m[2]}.png"`,
+            'Content-Disposition': `inline; filename="${m[1]}_${m[2]}_${m[3]}.png"`,
           },
         });
         ctx.waitUntil(cache.put(request, res.clone()));

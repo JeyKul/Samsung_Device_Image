@@ -35,6 +35,12 @@
   figure img { max-width: 100%; height: auto; background: #fff; border-radius: 8px; }
   figcaption { font-size: .9rem; color: var(--muted); text-align: center; }
   .hint { font-size: .9rem; color: var(--muted); margin-top: 20px; }
+  #colors { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
+  #colors button { display: flex; flex-direction: column; align-items: center; gap: 4px;
+                   padding: 6px; background: var(--card); color: var(--fg); font-weight: 500;
+                   border: 2px solid var(--line); border-radius: 10px; min-width: 64px; }
+  #colors button[aria-pressed="true"] { border-color: var(--accent); }
+  #colors img { width: 48px; height: 48px; object-fit: contain; background: #fff; border-radius: 6px; }
   code { font-size: .9em; }
 </style>
 </head>
@@ -42,7 +48,7 @@
 <main>
   <h1>Samsung Device Image</h1>
   <p class="lead">Official product images of Galaxy devices, as Samsung's Settings app shows them.
-    Enter a model number, then right-click an image and choose <em>Save image as…</em></p>
+    Enter a model number, pick a colour, then right-click an image and choose <em>Save image as…</em></p>
 
   <form id="f">
     <input id="model" name="model" placeholder="Model number, e.g. SM-T970" autocomplete="off"
@@ -50,6 +56,7 @@
     <button id="go" type="submit">Get images</button>
   </form>
   <div id="status" role="status"></div>
+  <div id="colors" role="group" aria-label="Colour"></div>
   <div class="grid" id="out"></div>
   <p class="hint">The model number is on the box, under Settings → About, or on the back of the device
     (<code>SM-XXXX</code>). Images come from Samsung's servers and are Samsung's.</p>
@@ -58,34 +65,55 @@
 const f = document.getElementById('f'), go = document.getElementById('go');
 const st = document.getElementById('status'), out = document.getElementById('out');
 const model = document.getElementById('model');
-const q = new URLSearchParams(location.search).get('model');
+const colors = document.getElementById('colors');
+const params = new URLSearchParams(location.search);
+const q = params.get('model'), qc = params.get('color');
 if (q) model.value = q;
 
 function status(text, err) { st.textContent = text; st.className = err ? 'err' : ''; }
 
-async function lookup(m) {
+async function lookup(m, color) {
   out.replaceChildren();
   status('Asking Samsung…');
   go.disabled = true;
   try {
-    const r = await fetch('api/product?model=' + encodeURIComponent(m));
+    let url = 'api/product?model=' + encodeURIComponent(m);
+    if (color) url += '&color=' + encodeURIComponent(color);
+    const r = await fetch(url);
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || r.statusText);
     if (!j.images.length) throw new Error('Samsung has no images for ' + m);
-    status(j.marketingName + ' (' + j.modelCode + (j.color ? ', colour ' + j.color : '') + ')');
+    status(j.marketingName + ' · ' + j.modelCode + ' · colour ' + j.color);
+    colors.replaceChildren(...j.colors.map(c => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('aria-pressed', String(c.code === j.color));
+      b.title = 'Colour code ' + c.code;
+      if (c.thumb) {
+        const t = document.createElement('img');
+        t.src = c.thumb;
+        t.alt = '';
+        b.append(t);
+      }
+      b.append(c.code);
+      b.addEventListener('click', () => lookup(j.model, c.code));
+      return b;
+    }));
     for (const im of j.images) {
       const fig = document.createElement('figure');
       const img = document.createElement('img');
       img.src = im.url;
-      img.alt = j.marketingName + ' ' + im.name;
+      img.alt = j.marketingName + ' ' + j.color + ' ' + im.name;
       img.loading = 'lazy';
       const cap = document.createElement('figcaption');
       cap.textContent = im.name.replace(/_/g, ' ') + ' · ' + Math.round(im.size / 1024) + ' KB';
       fig.append(img, cap);
       out.append(fig);
     }
-    history.replaceState(null, '', '?model=' + encodeURIComponent(m));
+    history.replaceState(null, '', '?model=' + encodeURIComponent(j.model) +
+                         '&color=' + encodeURIComponent(j.color));
   } catch (e) {
+    colors.replaceChildren();
     status(e.message, true);
   } finally {
     go.disabled = false;
@@ -96,7 +124,7 @@ f.addEventListener('submit', ev => {
   ev.preventDefault();
   lookup(model.value.trim().toUpperCase());
 });
-if (q) lookup(q.trim().toUpperCase());
+if (q) lookup(q.trim().toUpperCase(), qc && qc.trim().toUpperCase());
 </script>
 </body>
 </html>

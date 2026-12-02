@@ -2,13 +2,13 @@
 """Samsung Device Image: official Galaxy product images from Samsung's servers.
 
 Serves index.html and two endpoints:
-  GET /api/product?model=SM-T970   product info and image links
-  GET /img/SM-T970/1.png           an image (type 1 = 330x330, 2 = 180x180, 3 = 120x120)
+  GET /api/product?model=SM-T970[&color=ZS]   colours and image links
+  GET /img/SM-T970/ZS/1.png                    an image (type 1 = 330x330, 2 = 180x180, 3 = 120x120)
 
 Standard library only:  python3 server.py [port]   (default 8080)
 The Samsung API flow is described in README.md.
 """
-import hashlib, json, os, re, secrets, sys, threading, time, urllib.error, urllib.request
+import hashlib, json, os, re, secrets, string, sys, threading, time, urllib.error, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -19,6 +19,7 @@ DOS_SDK = '1.0.0807'          # com.samsung.scsp.odm.dos
 CLIENT_MODEL, BUILD, SDK, RELEASE = 'SM-T970', 'T970XXS7DXH1', '30', '11'
 CSC, CC3 = 'DBT', 'DEU'
 MODEL_RE = re.compile(r'^[A-Z0-9-]{4,20}$')
+COLOR_RE = re.compile(r'^[A-Z]{2}$')
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -84,34 +85,48 @@ class Samsung:
             self._register()
         return {'User-Agent': ua('dos', DOS_SDK), 'Authorization': self.token, 'x-sc-network': 'wifi'}
 
-    def product(self, model):
+    def _post(self, path, body):
+        st, b = call('POST', self.odm_url() + path, self._auth(), body)
+        if st == 401:
+            self.token = None
+            st, b = call('POST', self.odm_url() + path, self._auth(), body)
+        if st != 200:
+            raise RuntimeError(f'product lookup failed ({st})')
+        return json.loads(b)
+
+    def colours(self, model):
+        """{colour code: product} for every colour Samsung has images of.
+
+        There is no listing call; colour codes are the two letters after the
+        model in the full product code (SM-T970NZKA: ZK), and every one seen
+        starts with Z, so all 26 are asked for in one request (its limit is
+        below the 676 two-letter codes)."""
         with self.lock:
-            if model in self.products:
-                return self.products[model]
-            st, b = call('POST', self.odm_url() + '/pki/v1/products/fetch', self._auth(),
-                         {'modelCodes': [model]})
-            if st == 401:
-                self.token = None
-                st, b = call('POST', self.odm_url() + '/pki/v1/products/fetch', self._auth(),
-                             {'modelCodes': [model]})
-            if st != 200:
-                raise RuntimeError(f'product lookup failed ({st})')
-            prods = json.loads(b).get('products') or []
-            p = prods[0] if prods else None
-            self.products[model] = p
-            return p
+            if model not in self.products:
+                pairs = [{'modelName': model, 'color': 'Z' + c} for c in string.ascii_uppercase]
+                j = self._post('/pki/v2/products/fetch-by-model-names-and-colors',
+                               {'modelNamesAndColors': pairs})
+                found = (j.get('products') or {}).get(model) or {}
+                if not found:
+                    # no colour variants known: the model's default product
+                    d = (self._post('/pki/v2/products/fetch', {'modelNames': [model]})
+                         .get('products') or {}).get(model)
+                    if d:
+                        found = {d.get('color') or 'ZZ': d}
+                self.products[model] = found
+            return self.products[model]
 
     def odm_url(self):
         if not self.odm:
             self._register()
         return self.odm
 
-    def image(self, model, kind):
-        p = self.product(model)
+    def image(self, model, colour, kind):
+        p = self.colours(model).get(colour)
         if not p:
             return None
         with self.lock:
-            key = (model, kind)
+            key = (model, colour, kind)
             if key in self.images:
                 return self.images[key]
             for it in p.get('images', []):
@@ -147,25 +162,32 @@ class Handler(BaseHTTPRequestHandler):
                 with open(os.path.join(HERE, 'index.html'), 'rb') as f:
                     return self.send(200, 'text/html; charset=utf-8', f.read())
             if u.path == '/api/product':
-                model = (parse_qs(u.query).get('model') or [''])[0].strip().upper()
+                q = parse_qs(u.query)
+                model = (q.get('model') or [''])[0].strip().upper()
+                colour = (q.get('color') or [''])[0].strip().upper()
                 if not MODEL_RE.match(model):
                     return self.json(400, {'error': 'Enter a model number such as SM-T970'})
-                p = samsung.product(model)
-                if not p:
+                cols = samsung.colours(model)
+                if not cols:
                     return self.json(404, {'error': f'Samsung has no product data for {model}'})
+                if colour not in cols:
+                    colour = 'ZK' if 'ZK' in cols else sorted(cols)[0]
+                p = cols[colour]
                 imgs = sorted(p.get('images', []), key=lambda i: -i['file']['size'])
                 return self.json(200, {
-                    'modelCode': p.get('modelCode', model), 'marketingName': p.get('marketingName', model),
-                    'color': p.get('color'),
+                    'modelCode': p.get('modelCode', model), 'model': model,
+                    'marketingName': p.get('marketingName', model), 'color': colour,
+                    'colors': [{'code': c, 'thumb': f"img/{model}/{c}/{min(v.get('images', []), key=lambda i: i['file']['size'])['type']}.png"
+                                if v.get('images') else None} for c, v in sorted(cols.items())],
                     'images': [{'type': i['type'], 'name': i['name'], 'size': i['file']['size'],
-                                'url': f"img/{model}/{i['type']}.png"} for i in imgs]})
-            m = re.match(r'^/img/([A-Z0-9-]{4,20})/([0-9]+)\.png$', u.path)
+                                'url': f"img/{model}/{colour}/{i['type']}.png"} for i in imgs]})
+            m = re.match(r'^/img/([A-Z0-9-]{4,20})/([A-Z]{2})/([0-9]+)\.png$', u.path)
             if m:
-                data = samsung.image(m.group(1), m.group(2))
+                data = samsung.image(m.group(1), m.group(2), m.group(3))
                 if data is None:
                     return self.json(404, {'error': 'no such image'})
                 return self.send(200, 'image/png', data, {
-                    'Content-Disposition': f'inline; filename="{m.group(1)}_{m.group(2)}.png"',
+                    'Content-Disposition': f'inline; filename="{m.group(1)}_{m.group(2)}_{m.group(3)}.png"',
                     'Cache-Control': 'public, max-age=86400'})
             return self.json(404, {'error': 'not found'})
         except Exception as e:  # report Samsung-side failures to the page

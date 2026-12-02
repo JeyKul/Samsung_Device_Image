@@ -3,8 +3,9 @@
 Get the official product image of a Galaxy device, the one Samsung's Settings
 app shows under *About phone/tablet*, from Samsung's own servers.
 
-Enter a model number (`SM-T970`, `SM-S918B`, `SM-R930`, ...), get the three
-sizes Samsung keeps (330×330, 180×180, 120×120 PNG), right-click → *Save image as…*.
+Enter a model number (`SM-T970`, `SM-S918B`, `SM-R930`, ...), pick a colour, get
+the three sizes Samsung keeps (330×330, 180×180, 120×120 PNG), right-click →
+*Save image as…*.
 
 **Live:** https://samsung-device-image.amsung--evice--mage.workers.dev/?model=SM-T970
 
@@ -35,8 +36,8 @@ Endpoints, in both versions:
 | Path | Returns |
 |---|---|
 | `/` | the page |
-| `/api/product?model=SM-T970` | `{modelCode, marketingName, color, images: [{type, name, size, url}]}` |
-| `/img/SM-T970/1.png` | the image (`1` = 330×330, `2` = 180×180, `3` = 120×120) |
+| `/api/product?model=SM-T970&color=ZS` | `{modelCode, model, marketingName, color, colors: [{code, thumb}], images: [{type, name, size, url}]}`; without `color`, black (`ZK`) or the first one |
+| `/img/SM-T970/ZS/1.png` | the image (`1` = 330×330, `2` = 180×180, `3` = 120×120) |
 
 ## How it works
 
@@ -111,6 +112,24 @@ Content-Type: application/json
 This call refuses an `x-sc-app-id` header (the token carries the app). Also in
 the SDK: `/pki/v2/products/fetch` and `/pki/v2/products/fetch-by-model-names-and-colors`
 (`{"modelNamesAndColors": [{"modelName": ..., "color": ...}]}`).
+
+### Colours
+
+```
+POST {odm}/pki/v2/products/fetch-by-model-names-and-colors
+{"modelNamesAndColors": [{"modelName": "SM-T970", "color": "ZS"}, ...]}
+
+→ {"unregistered": [{"modelName": ..., "color": <codes Samsung does not know>}],
+   "products": {"SM-T970": {"ZS": {"modelCode": "SM-T970NZSAEUF", "images": [...]}, ...}}}
+```
+
+The colour code is the two letters after the model in the full product code
+(`SM-T970NZKA` → `ZK` Mystic Black; the Tab S7+ also has `ZS` silver and `ZN`
+bronze). There is no call that lists a model's colours, so this project asks
+for all 26 `Z?` codes in one request; every colour seen so far starts with Z,
+and all 676 two-letter codes exceed the request's limit ("maximum number of
+model codes"). `/pki/v2/products/fetch` with `{"modelNames": [...]}` gives the
+default colour in the same format.
 
 ### 4. The image
 
