@@ -6,6 +6,8 @@ app shows under *About phone/tablet*, from Samsung's own servers.
 Enter a model number (`SM-T970`, `SM-S918B`, `SM-R930`, ...), get the three
 sizes Samsung keeps (330×330, 180×180, 120×120 PNG), right-click → *Save image as…*.
 
+**Live:** https://samsung-device-image.amsung--evice--mage.workers.dev/?model=SM-T970
+
 The images belong to Samsung. This project only asks Samsung's servers for
 them, the same way Samsung's software on a Galaxy device does.
 
