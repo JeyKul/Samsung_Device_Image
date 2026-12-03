@@ -86,7 +86,8 @@ async function lookup(m, color) {
     if (!r.ok) throw new Error(j.error || r.statusText);
     if (!j.images.length) throw new Error('Samsung has no images for ' + m);
     const plain = j.color === '00';  // a product without colour variants
-    status(j.marketingName + ' · ' + j.modelCode + (plain ? '' : ' · colour ' + j.color));
+    status(j.marketingName + ' · ' + j.modelCode + (plain ? '' : ' · colour ' + j.color) +
+           (j.missing ? ' · Samsung has no image of colour ' + j.missing + ' for this model' : ''));
     colors.replaceChildren(...(plain ? [] : j.colors).map(c => {
       const b = document.createElement('button');
       b.type = 'button';

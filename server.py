@@ -200,6 +200,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json(404, {'error': f'Samsung has no product data for {model}' + (
                         '' if model.startswith('SM-') else '. For products other than SM- models,'
                         ' enter the full product code from the label or box, e.g. EI-T5600BBEGEU')})
+                # a full Galaxy product code carries the device's colour: model, two
+                # colour letters, one letter, three-letter CSC (SM-A810SZSBSKC: ZS)
+                if not colour and re.match(r'^SM-[A-Z0-9]{5,}[A-Z]{2}[A-Z0-9]{4}$', model):
+                    colour = model[-6:-4]
+                wanted = colour
                 if colour not in cols:
                     colour = 'ZK' if 'ZK' in cols else sorted(cols)[0]
                 p = cols[colour]
@@ -208,6 +213,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json(200, {
                     'modelCode': p.get('modelCode', model), 'model': model,
                     'marketingName': p.get('marketingName', model), 'color': colour,
+                    # asked-for colour Samsung has no images of
+                    'missing': wanted if wanted and wanted != colour else None,
                     'colors': [{'code': c, 'thumb': f"img/{slug}/{c}/{min(v.get('images', []), key=lambda i: i['file']['size'])['type']}.png"
                                 if v.get('images') else None} for c, v in sorted(cols.items())],
                     'images': [{'type': i['type'], 'name': i['name'], 'size': i['file']['size'],

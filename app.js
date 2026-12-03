@@ -185,6 +185,10 @@ export async function handle(request, page) {
           error: `Samsung has no product data for ${model}` + (model.startsWith('SM-') ? '' :
             '. For products other than SM- models, enter the full product code from the label or box, e.g. EI-T5600BBEGEU'),
         });
+        // a full Galaxy product code carries the device's colour: model, two
+        // colour letters, one letter, three-letter CSC (SM-A810SZSBSKC: ZS)
+        const wanted = colour || (/^SM-[A-Z0-9]{5,}[A-Z]{2}[A-Z0-9]{4}$/.test(model) ? model.slice(-6, -4) : '');
+        colour = wanted;
         if (!cols[colour]) colour = cols.ZK ? 'ZK' : codes[0];
         const p = cols[colour];
         const slug = model.replace(/\//g, '_');  // "/" in product codes (RF23A9771SR/AA)
@@ -192,6 +196,7 @@ export async function handle(request, page) {
         const imgs = [...(p.images || [])].sort((a, b) => b.file.size - a.file.size);
         return json(200, {
           modelCode: p.modelCode || model, model, marketingName: p.marketingName || model, color: colour,
+          missing: wanted && wanted !== colour ? wanted : null,  // asked-for colour Samsung has no images of
           colors: codes.map(c => ({
             code: c,
             thumb: (cols[c].images || []).length ? `img/${slug}/${c}/${smallest(cols[c].images).type}.png` : null,
