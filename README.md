@@ -13,7 +13,7 @@ label or box: `NP960XFG-KA1US`, `EI-T5600BBEGEU`, `QE55Q80CATXXU`,
 `RF23A9771SR/AA`. Samsung lists these only per product code, so there is no
 colour picker for them: each code is one colour.
 
-**Live:** on Vercel (link follows once deployed)
+**Live:** https://samsungdeviceimage.vercel.app/?model=SM-T970
 
 The images belong to Samsung. This project only asks Samsung's servers for
 them, the same way Samsung's software on a Galaxy device does.
