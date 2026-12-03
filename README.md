@@ -13,7 +13,7 @@ label or box: `NP960XFG-KA1US`, `EI-T5600BBEGEU`, `QE55Q80CATXXU`,
 `RF23A9771SR/AA`. Samsung lists these only per product code, so there is no
 colour picker for them: each code is one colour.
 
-**Live:** https://samsung-device-image.amsung--evice--mage.workers.dev/?model=SM-T970
+**Live:** on Deno Deploy (link follows once deployed)
 
 The images belong to Samsung. This project only asks Samsung's servers for
 them, the same way Samsung's software on a Galaxy device does.
@@ -27,17 +27,25 @@ python3 server.py          # http://localhost:8080/
 python3 server.py 9000     # another port
 ```
 
-**On Cloudflare Workers** (free tier is plenty):
+**On Deno Deploy** (free tier is plenty): connect this repository at
+<https://console.deno.com>, entrypoint `deno.js`; every push redeploys. Or
+locally with [Deno](https://deno.com):
 
 ```sh
-npx wrangler deploy
+deno run --allow-net --allow-read deno.js    # http://localhost:8000/
 ```
 
-A plain static page (GitHub Pages) cannot do this on its own: Samsung's
-servers send no CORS headers, so a browser may not call them. Both versions
-run the requests server-side and hand the browser the result.
+**On Cloudflare Workers:** `npx wrangler deploy` (entry `worker.js`). Since
+December 2026 Cloudflare answers this Worker's requests to Samsung's product
+server (`odm.samsungcloud.com`, on AWS) with its own `403 Forbidden`
+(`server: cloudflare`), so the Worker no longer works there.
 
-Endpoints, in both versions:
+`deno.js` and `worker.js` are thin entries around `app.js`, which does the work.
+A plain static page (GitHub Pages) cannot do this on its own: Samsung's
+servers send no CORS headers, so a browser may not call them. Every version
+runs the requests server-side and hands the browser the result.
+
+Endpoints, in every version:
 
 | Path | Returns |
 |---|---|
