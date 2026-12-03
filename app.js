@@ -1,5 +1,5 @@
 // Samsung Device Image: serves index.html, /api/product and /img/MODEL/COLOUR/TYPE.png
-// Same flow as server.py (see README.md). Runs on Deno Deploy (deno.js) and
+// Same flow as server.py (see README.md). Runs on Vercel (api/handler.js) and
 // Cloudflare Workers (worker.js); both hand requests to handle() below.
 
 const APP_ID = 'o5xg4fkos4';        // SCPMAgent's Samsung Cloud app id
@@ -165,7 +165,7 @@ const json = (code, obj) => new Response(JSON.stringify(obj), {
 });
 
 // Images already fetched, per isolate (the Cache API is not everywhere: it
-// does nothing on workers.dev and is absent on Deno Deploy)
+// does nothing on workers.dev and is absent on Vercel)
 const pictures = new Map();
 
 // page: the text of index.html
