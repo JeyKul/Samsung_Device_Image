@@ -5,6 +5,10 @@ Serves index.html and two endpoints:
   GET /api/product?model=SM-T970[&color=ZS]   colours and image links
   GET /img/SM-T970/ZS/1.png                    an image (type 1 = 330x330, 2 = 180x180, 3 = 120x120)
 
+A model is a Galaxy model number (SM-T970) or, for products Samsung lists only
+by their full product code (Galaxy Book, SmartTag, TVs, appliances), that code
+(NP960XFG-KA1US, EI-T5600BBEGEU, RF23A9771SR/AA). In image paths "/" is "_".
+
 Standard library only:  python3 server.py [port]   (default 8080)
 The Samsung API flow is described in README.md.
 """
@@ -18,8 +22,8 @@ CORE_SDK = '1.2.000012'       # com.samsung.scsp.framework.core
 DOS_SDK = '1.0.0807'          # com.samsung.scsp.odm.dos
 CLIENT_MODEL, BUILD, SDK, RELEASE = 'SM-T970', 'T970XXS7DXH1', '30', '11'
 CSC, CC3 = 'DBT', 'DEU'
-MODEL_RE = re.compile(r'^[A-Z0-9-]{4,20}$')
-COLOR_RE = re.compile(r'^[A-Z]{2}$')
+MODEL_RE = re.compile(r'^[A-Z0-9][A-Z0-9/-]{3,23}$')
+NO_COLOUR = '00'              # a product without colour variants
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -100,24 +104,45 @@ class Samsung:
         There is no listing call. Colour codes are two letters (SM-S918BZKWXSP:
         ZK; one market's code for a colour can differ from another's, e.g. a
         Tab S7+ in Mystic Black is ZK or DB), so all 676 are asked for in
-        batches of 100, the most one request takes."""
+        batches of 100, the most one request takes.
+
+        Products other than Galaxy phones, tablets and wearables (Galaxy Book,
+        SmartTag, TVs, appliances) are known only by their full product code
+        (NP960XFG-KA1US, EI-T5600BBEGEU), one colour per code, so a model that
+        does not start with SM- is looked up that way (the colour scan refuses
+        such names: 400 "Invalid request body")."""
         with self.lock:
             if model not in self.products:
-                codes = [a + b for a in string.ascii_uppercase for b in string.ascii_uppercase]
-                found = {}
-                for i in range(0, len(codes), 100):
-                    pairs = [{'modelName': model, 'color': c} for c in codes[i:i + 100]]
-                    j = self._post('/pki/v2/products/fetch-by-model-names-and-colors',
-                                   {'modelNamesAndColors': pairs})
-                    found.update((j.get('products') or {}).get(model) or {})
-                if not found:
-                    # no colour variants known: the model's default product
-                    d = (self._post('/pki/v2/products/fetch', {'modelNames': [model]})
-                         .get('products') or {}).get(model)
-                    if d:
-                        found = {d.get('color') or 'ZZ': d}
+                galaxy = model.startswith('SM-')
+                if galaxy:
+                    found = self._scan(model) or self._default(model) or self._by_code(model)
+                else:
+                    found = self._by_code(model) or self._default(model)
                 self.products[model] = found
             return self.products[model]
+
+    def _scan(self, model):
+        codes = [a + b for a in string.ascii_uppercase for b in string.ascii_uppercase]
+        found = {}
+        for i in range(0, len(codes), 100):
+            pairs = [{'modelName': model, 'color': c} for c in codes[i:i + 100]]
+            j = self._post('/pki/v2/products/fetch-by-model-names-and-colors',
+                           {'modelNamesAndColors': pairs})
+            found.update((j.get('products') or {}).get(model) or {})
+        return found
+
+    def _default(self, model):
+        # no colour variants known: the model's default product
+        d = (self._post('/pki/v2/products/fetch', {'modelNames': [model]})
+             .get('products') or {}).get(model)
+        return {d.get('color') or NO_COLOUR: d} if d else {}
+
+    def _by_code(self, code):
+        """The product with this full product code (also a full Galaxy one, SM-S918BZKWXSP)."""
+        for p in self._post('/pki/v1/products/fetch', {'modelCodes': [code]}).get('products') or []:
+            if p.get('modelCode') == code:
+                return {p.get('color') or NO_COLOUR: p}
+        return {}
 
     def odm_url(self):
         if not self.odm:
@@ -169,24 +194,27 @@ class Handler(BaseHTTPRequestHandler):
                 model = (q.get('model') or [''])[0].strip().upper()
                 colour = (q.get('color') or [''])[0].strip().upper()
                 if not MODEL_RE.match(model):
-                    return self.json(400, {'error': 'Enter a model number such as SM-T970'})
+                    return self.json(400, {'error': 'Enter a model number such as SM-T970 or a product code such as EI-T5600BBEGEU'})
                 cols = samsung.colours(model)
                 if not cols:
-                    return self.json(404, {'error': f'Samsung has no product data for {model}'})
+                    return self.json(404, {'error': f'Samsung has no product data for {model}' + (
+                        '' if model.startswith('SM-') else '. For products other than SM- models,'
+                        ' enter the full product code from the label or box, e.g. EI-T5600BBEGEU')})
                 if colour not in cols:
                     colour = 'ZK' if 'ZK' in cols else sorted(cols)[0]
                 p = cols[colour]
+                slug = model.replace('/', '_')
                 imgs = sorted(p.get('images', []), key=lambda i: -i['file']['size'])
                 return self.json(200, {
                     'modelCode': p.get('modelCode', model), 'model': model,
                     'marketingName': p.get('marketingName', model), 'color': colour,
-                    'colors': [{'code': c, 'thumb': f"img/{model}/{c}/{min(v.get('images', []), key=lambda i: i['file']['size'])['type']}.png"
+                    'colors': [{'code': c, 'thumb': f"img/{slug}/{c}/{min(v.get('images', []), key=lambda i: i['file']['size'])['type']}.png"
                                 if v.get('images') else None} for c, v in sorted(cols.items())],
                     'images': [{'type': i['type'], 'name': i['name'], 'size': i['file']['size'],
-                                'url': f"img/{model}/{colour}/{i['type']}.png"} for i in imgs]})
-            m = re.match(r'^/img/([A-Z0-9-]{4,20})/([A-Z]{2})/([0-9]+)\.png$', u.path)
-            if m:
-                data = samsung.image(m.group(1), m.group(2), m.group(3))
+                                'url': f"img/{slug}/{colour}/{i['type']}.png"} for i in imgs]})
+            m = re.match(r'^/img/([A-Z0-9_-]{4,24})/([A-Z0-9]{2})/([0-9]+)\.png$', u.path)
+            if m and MODEL_RE.match(m.group(1).replace('_', '/')):
+                data = samsung.image(m.group(1).replace('_', '/'), m.group(2), m.group(3))
                 if data is None:
                     return self.json(404, {'error': 'no such image'})
                 return self.send(200, 'image/png', data, {

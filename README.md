@@ -7,6 +7,12 @@ Enter a model number (`SM-T970`, `SM-S918B`, `SM-R930`, ...), pick a colour, get
 the three sizes Samsung keeps (330×330, 180×180, 120×120 PNG), right-click →
 *Save image as…*.
 
+Galaxy Books, SmartTags, TVs and home appliances (the pictures Samsung's own
+apps and SmartThings show) work too, by their **full product code** from the
+label or box: `NP960XFG-KA1US`, `EI-T5600BBEGEU`, `QE55Q80CATXXU`,
+`RF23A9771SR/AA`. Samsung lists these only per product code, so there is no
+colour picker for them: each code is one colour.
+
 **Live:** https://samsung-device-image.amsung--evice--mage.workers.dev/?model=SM-T970
 
 The images belong to Samsung. This project only asks Samsung's servers for
@@ -38,6 +44,9 @@ Endpoints, in both versions:
 | `/` | the page |
 | `/api/product?model=SM-T970&color=ZS` | `{modelCode, model, marketingName, color, colors: [{code, thumb}], images: [{type, name, size, url}]}`; without `color`, black (`ZK`) or the first one |
 | `/img/SM-T970/ZS/1.png` | the image (`1` = 330×330, `2` = 180×180, `3` = 120×120) |
+
+For a product without colour variants the colour is `00`, and a `/` in a
+product code is `_` in image paths (`/img/RF23A9771SR_AA/00/1.png`).
 
 ## How it works
 
@@ -109,7 +118,13 @@ Content-Type: application/json
                                       "size": 77329, "revision": 2}}, ...]}]}
 ```
 
-This call refuses an `x-sc-app-id` header (the token carries the app). Also in
+This call refuses an `x-sc-app-id` header (the token carries the app).
+`modelCodes` also takes full product codes (`SM-T970NZKAEUB`), and it is the
+only call that knows products outside the Galaxy `SM-` range: Galaxy Book
+(`NP960XFG-KA1US`), SmartTag (`EI-T5600BBEGEU`), TVs (`QE55Q80CATXXU`),
+appliances (`RF23A9771SR/AA`, `VR50T95735W/WA`). These are registered under the
+full code as their `modelName`, with no `color`; the v2 calls below report the
+bare model numbers (`NP960XFG`, `EI-T5600`) as `unregistered`. Also in
 the SDK: `/pki/v2/products/fetch` and `/pki/v2/products/fetch-by-model-names-and-colors`
 (`{"modelNamesAndColors": [{"modelName": ..., "color": ...}]}`).
 

@@ -8,7 +8,8 @@ const CORE_SDK = '1.2.000012';
 const DOS_SDK = '1.0.0807';
 const CLIENT_MODEL = 'SM-T970', BUILD = 'T970XXS7DXH1', SDK = '30', RELEASE = '11';
 const CSC = 'DBT', CC3 = 'DEU';
-const MODEL_RE = /^[A-Z0-9-]{4,20}$/;
+const MODEL_RE = /^[A-Z0-9][A-Z0-9/-]{3,23}$/;
+const NO_COLOUR = '00';            // a product without colour variants
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
 const ua = (lib, ver) =>
@@ -91,18 +92,40 @@ async function post(path, body) {
 // code for a colour can differ from another's, e.g. a Tab S7+ in Mystic Black
 // is ZK or DB), so all 676 are asked for in batches of 100, the most one
 // request takes, in parallel.
+// Products other than Galaxy phones, tablets and wearables (Galaxy Book,
+// SmartTag, TVs, appliances) are known only by their full product code
+// (NP960XFG-KA1US, EI-T5600BBEGEU), one colour per code, so a model that does
+// not start with SM- is looked up that way (the colour scan refuses such names:
+// 400 "Invalid request body").
 async function colours(model) {
+  const tries = model.startsWith('SM-') ? [scan, defaultColour, byCode] : [byCode, defaultColour];
+  for (const t of tries) {
+    const found = await t(model);
+    if (Object.keys(found).length) return found;
+  }
+  return {};
+}
+
+async function scan(model) {
   const codes = [...LETTERS].flatMap(a => [...LETTERS].map(b => a + b));
   const batches = [];
   for (let i = 0; i < codes.length; i += 100) batches.push(codes.slice(i, i + 100));
   const results = await Promise.all(batches.map(b => post('/pki/v2/products/fetch-by-model-names-and-colors',
     { modelNamesAndColors: b.map(c => ({ modelName: model, color: c })) })));
-  let found = Object.assign({}, ...results.map(j => (j.products || {})[model] || {}));
-  if (!Object.keys(found).length) {
-    const d = ((await post('/pki/v2/products/fetch', { modelNames: [model] })).products || {})[model];
-    if (d) found = { [d.color || 'ZZ']: d };
-  }
-  return found;
+  return Object.assign({}, ...results.map(j => (j.products || {})[model] || {}));
+}
+
+// no colour variants known: the model's default product
+async function defaultColour(model) {
+  const d = ((await post('/pki/v2/products/fetch', { modelNames: [model] })).products || {})[model];
+  return d ? { [d.color || NO_COLOUR]: d } : {};
+}
+
+// the product with this full product code (also a full Galaxy one, SM-S918BZKWXSP)
+async function byCode(code) {
+  const p = ((await post('/pki/v1/products/fetch', { modelCodes: [code] })).products || [])
+    .find(p => p.modelCode === code);
+  return p ? { [p.color || NO_COLOUR]: p } : {};
 }
 
 const json = (code, obj) => new Response(JSON.stringify(obj), {
@@ -119,31 +142,35 @@ export default {
       if (url.pathname === '/api/product') {
         const model = (url.searchParams.get('model') || '').trim().toUpperCase();
         let colour = (url.searchParams.get('color') || '').trim().toUpperCase();
-        if (!MODEL_RE.test(model)) return json(400, { error: 'Enter a model number such as SM-T970' });
+        if (!MODEL_RE.test(model)) return json(400, { error: 'Enter a model number such as SM-T970 or a product code such as EI-T5600BBEGEU' });
         const cols = await colours(model);
         const codes = Object.keys(cols).sort();
-        if (!codes.length) return json(404, { error: `Samsung has no product data for ${model}` });
+        if (!codes.length) return json(404, {
+          error: `Samsung has no product data for ${model}` + (model.startsWith('SM-') ? '' :
+            '. For products other than SM- models, enter the full product code from the label or box, e.g. EI-T5600BBEGEU'),
+        });
         if (!cols[colour]) colour = cols.ZK ? 'ZK' : codes[0];
         const p = cols[colour];
+        const slug = model.replace(/\//g, '_');  // "/" in product codes (RF23A9771SR/AA)
         const smallest = imgs => [...imgs].sort((a, b) => a.file.size - b.file.size)[0];
         const imgs = [...(p.images || [])].sort((a, b) => b.file.size - a.file.size);
         return json(200, {
           modelCode: p.modelCode || model, model, marketingName: p.marketingName || model, color: colour,
           colors: codes.map(c => ({
             code: c,
-            thumb: (cols[c].images || []).length ? `img/${model}/${c}/${smallest(cols[c].images).type}.png` : null,
+            thumb: (cols[c].images || []).length ? `img/${slug}/${c}/${smallest(cols[c].images).type}.png` : null,
           })),
           images: imgs.map(i => ({ type: i.type, name: i.name, size: i.file.size,
-                                   url: `img/${model}/${colour}/${i.type}.png` })),
+                                   url: `img/${slug}/${colour}/${i.type}.png` })),
         });
       }
 
-      const m = url.pathname.match(/^\/img\/([A-Z0-9-]{4,20})\/([A-Z]{2})\/([0-9]+)\.png$/);
-      if (m) {
+      const m = url.pathname.match(/^\/img\/([A-Z0-9_-]{4,24})\/([A-Z0-9]{2})\/([0-9]+)\.png$/);
+      if (m && MODEL_RE.test(m[1].replace(/_/g, '/'))) {
         const cache = caches.default;
         const hit = await cache.match(request);
         if (hit) return hit;
-        const p = (await colours(m[1]))[m[2]];
+        const p = (await colours(m[1].replace(/_/g, '/')))[m[2]];
         const it = p && (p.images || []).find(i => i.type === m[3]);
         if (!it) return json(404, { error: 'no such image' });
         const r = await samsung(it.file.downloadApi);
