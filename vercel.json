@@ -1,0 +1,6 @@
+{
+  "rewrites": [
+    { "source": "/api/product", "destination": "/api/handler?__path=/api/product" },
+    { "source": "/img/:path*", "destination": "/api/handler?__path=/img/:path*" }
+  ]
+}
