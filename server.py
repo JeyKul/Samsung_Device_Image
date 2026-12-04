@@ -148,7 +148,15 @@ class Samsung:
             if model not in self.products:
                 galaxy = model.startswith('SM-')
                 if galaxy:
-                    found = self._scan(model) or self._default(model) or self._by_code(model)
+                    try:
+                        found = self._scan(model)
+                    except RuntimeError as e:
+                        # since 4 December 2026 Samsung refuses the colour scan to device
+                        # tokens (403 "allowedScope: scpm.device"): then only the default colour
+                        if '403' not in str(e):
+                            raise
+                        found = {}
+                    found = found or self._default(model) or self._by_code(model)
                 else:
                     found = self._by_code(model) or self._default(model)
                 self.products[model] = found

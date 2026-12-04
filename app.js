@@ -183,7 +183,10 @@ function lookup(model) {
 // not start with SM- is looked up that way (the colour scan refuses such names:
 // 400 "Invalid request body").
 async function colours(model) {
-  const tries = model.startsWith('SM-') ? [scan, defaultColour, byCode] : [byCode, defaultColour];
+  // since 4 December 2026 Samsung refuses the colour scan to device tokens
+  // (403 "allowedScope: scpm.device"): then only the default colour
+  const scanOrNothing = m => scan(m).catch(e => { if (String(e.message).includes('403')) return {}; throw e; });
+  const tries = model.startsWith('SM-') ? [scanOrNothing, defaultColour, byCode] : [byCode, defaultColour];
   for (const t of tries) {
     const found = await t(model);
     if (Object.keys(found).length) return found;
