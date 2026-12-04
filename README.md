@@ -18,16 +18,18 @@ colour picker for them: each code is one colour.
 The images belong to Samsung. This project only asks Samsung's servers for
 them, the same way Samsung's software on a Galaxy device does.
 
-## Using it commercially
+## Credit required
 
-Free to use. If you use an image or anything else you got through this project (the website or its API) in
-commercial work (an article, a video, a shop listing, an ad, an app), name it
-there, for example:
+Free to use, but wherever you use it, name it. If you publish or show an
+image or anything else you got through this project (the website or its API) (an article, a post, a video,
+a shop listing, an ad, an app, a website), credit it there:
 
-> Image: Samsung Device Image (github.com/JeyKul/Samsung_Device_Image)
+> Image: Samsung Device Image by JeyKul (github.com/JeyKul/Samsung_Device_Image)
 
-A credit in the caption, the description or the image's source line is
-enough. The images themselves still belong to Samsung.
+A line in the caption, the description, the credits or the image's source line
+is enough. A website, app or bot built on this code must show the same credit
+to its users. The images themselves still belong to Samsung. The full terms
+are in [LICENSE](LICENSE).
 
 ## Run it
 
@@ -185,3 +187,8 @@ are served through this project rather than linked.
 Found while porting mainline Linux to the Galaxy Tab S7+
 ([gts7xl-mainline](https://github.com/JeyKul/gts7xl-mainline)), for the device
 picture in [Galaxy Companion](https://github.com/agcarbajo/galaxy-companion).
+
+## License
+
+MIT with an attribution clause: see [LICENSE](LICENSE). Credit
+"Samsung Device Image by JeyKul" wherever you use it.
