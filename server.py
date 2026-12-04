@@ -151,11 +151,13 @@ class Samsung:
                     try:
                         found = self._scan(model)
                     except RuntimeError as e:
-                        # since 4 December 2026 Samsung refuses the colour scan to device
-                        # tokens (403 "allowedScope: scpm.device"): then only the default colour
+                        # Since 4 December 2026 Samsung refuses the colour scan to device
+                        # tokens (403 "allowedScope: scpm.device"). Then rebuild the list
+                        # from the full product code instead. The scan is tried first, so
+                        # colours return the moment Samsung allows it again.
                         if '403' not in str(e):
                             raise
-                        found = {}
+                        found = self._reconstruct(model)
                     found = found or self._default(model) or self._by_code(model)
                 else:
                     found = self._by_code(model) or self._default(model)
@@ -170,6 +172,29 @@ class Samsung:
             j = self._post('/pki/v2/products/fetch-by-model-names-and-colors',
                            {'modelNamesAndColors': pairs})
             found.update((j.get('products') or {}).get(model) or {})
+        return found
+
+    def _reconstruct(self, model):
+        """Rebuild the colour list without the blocked scan: the default product
+        carries a full code (SM-S928B -> SM-S928BZK4EUB), whose two colour letters
+        are swapped for every code and looked up by product code, which Samsung
+        still allows (same request volume as the old scan)."""
+        d = (self._post('/pki/v2/products/fetch', {'modelNames': [model]})
+             .get('products') or {}).get(model)
+        if not d:
+            return {}
+        code, colour = d.get('modelCode') or '', d.get('color') or ''
+        if len(colour) != 2 or colour == NO_COLOUR:
+            return {colour or NO_COLOUR: d}
+        at = code.find(colour, max(0, len(model) - 2))  # where the colour sits in the code
+        if at < 0:
+            return {}
+        codes = [code[:at] + a + b + code[at + 2:]
+                 for a in string.ascii_uppercase for b in string.ascii_uppercase]
+        found = {}
+        for i in range(0, len(codes), 100):
+            for p in self._post('/pki/v1/products/fetch', {'modelCodes': codes[i:i + 100]}).get('products') or []:
+                found.setdefault(p.get('color') or NO_COLOUR, p)
         return found
 
     def _default(self, model):

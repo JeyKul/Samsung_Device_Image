@@ -183,15 +183,38 @@ function lookup(model) {
 // not start with SM- is looked up that way (the colour scan refuses such names:
 // 400 "Invalid request body").
 async function colours(model) {
-  // since 4 December 2026 Samsung refuses the colour scan to device tokens
-  // (403 "allowedScope: scpm.device"): then only the default colour
-  const scanOrNothing = m => scan(m).catch(e => { if (String(e.message).includes('403')) return {}; throw e; });
-  const tries = model.startsWith('SM-') ? [scanOrNothing, defaultColour, byCode] : [byCode, defaultColour];
+  // Since 4 December 2026 Samsung refuses the colour scan to device tokens
+  // (403 "allowedScope: scpm.device"). Then rebuild the list from the full
+  // product code instead. The scan is tried first, so colours return the
+  // moment Samsung allows it again.
+  const scanOrReconstruct = m =>
+    scan(m).catch(e => { if (String(e.message).includes('403')) return reconstruct(m); throw e; });
+  const tries = model.startsWith('SM-') ? [scanOrReconstruct, defaultColour, byCode] : [byCode, defaultColour];
   for (const t of tries) {
     const found = await t(model);
     if (Object.keys(found).length) return found;
   }
   return {};
+}
+
+// Rebuild the colour list without the blocked scan: the default product carries
+// a full code (SM-S928B -> SM-S928BZK4EUB), whose two colour letters are swapped
+// for every code and looked up by product code (same volume as the old scan).
+async function reconstruct(model) {
+  const d = ((await post('/pki/v2/products/fetch', { modelNames: [model] })).products || {})[model];
+  if (!d) return {};
+  const code = d.modelCode || '', colour = d.color || '';
+  if (colour.length !== 2 || colour === NO_COLOUR) return { [colour || NO_COLOUR]: d };
+  const at = code.indexOf(colour, Math.max(0, model.length - 2));  // where the colour sits in the code
+  if (at < 0) return {};
+  const codes = [...LETTERS].flatMap(a => [...LETTERS].map(b => code.slice(0, at) + a + b + code.slice(at + 2)));
+  const batches = [];
+  for (let i = 0; i < codes.length; i += 100) batches.push(codes.slice(i, i + 100));
+  const results = await Promise.all(batches.map(b => post('/pki/v1/products/fetch', { modelCodes: b })));
+  const found = {};
+  for (const j of results)
+    for (const p of j.products || []) found[p.color || NO_COLOUR] ??= p;
+  return found;
 }
 
 async function scan(model) {

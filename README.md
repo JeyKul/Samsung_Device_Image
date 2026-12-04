@@ -170,6 +170,16 @@ of 100, the most one request takes (above that: "You may have exceeded the
 maximum number of model codes"). `/pki/v2/products/fetch` with
 `{"modelNames": [...]}` gives the default colour in the same format.
 
+Since **4 December 2026** Samsung answers `fetch-by-model-names-and-colors`
+with `403 allowedScope: scpm.device` for the device token this project uses, so
+that call no longer lists colours. The project then rebuilds the list another
+way: `/pki/v2/products/fetch` still returns the model's default full product
+code (`SM-S928B` → `SM-S928BZK4EUB`), and `/pki/v1/products/fetch` by product
+code is still allowed, so it swaps the two colour letters in that code across
+all 676 combinations and asks for those — the same volume as the old scan, one
+CSC. The scan is still tried first, so full colours return automatically if
+Samsung lifts the restriction.
+
 ### Where a device keeps its colour
 
 Samsung writes each device's full product code at the factory into its EFS
