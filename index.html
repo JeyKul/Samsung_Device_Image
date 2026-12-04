@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Samsung Device Image</title>
+<meta name="description" content="Official product images of Galaxy devices from Samsung's servers. Free to use; credit &quot;Samsung Device Image by JeyKul&quot; wherever you publish them.">
+<meta name="author" content="JeyKul">
+<link rel="license" href="https://github.com/JeyKul/Samsung_Device_Image/blob/main/LICENSE">
 <style>
   :root {
     --bg: #f6f7f9; --fg: #1b1d21; --muted: #5d6470; --card: #ffffff;
@@ -42,6 +45,22 @@
   #colors button[aria-pressed="true"] { border-color: var(--accent); }
   #colors img { width: 48px; height: 48px; object-fit: contain; background: #fff; border-radius: 6px; }
   code { font-size: .9em; }
+  .credit { margin: 0 0 24px; padding: 14px 16px; background: var(--card); border: 2px solid var(--accent);
+            border-radius: 12px; }
+  .credit strong { color: var(--accent); }
+  .credit p { margin: 0 0 10px; }
+  .credit .line { display: block; margin: 0 0 10px; padding: 8px 10px; background: var(--bg);
+                  border: 1px solid var(--line); border-radius: 8px; font-size: .9rem; user-select: all; }
+  .credit .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .credit button { padding: 6px 12px; font-size: .9rem; }
+  figcaption .by { display: block; font-size: .8rem; }
+  footer { max-width: 860px; margin: 0 auto; padding: 16px 16px 32px; border-top: 1px solid var(--line);
+           color: var(--muted); font-size: .85rem; }
+  a { color: var(--accent); }
+  #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); max-width: calc(100% - 32px);
+           padding: 10px 16px; background: var(--fg); color: var(--bg); border-radius: 10px; font-size: .9rem;
+           opacity: 0; pointer-events: none; transition: opacity .2s; }
+  #toast.on { opacity: 1; }
 </style>
 </head>
 <body>
@@ -49,6 +68,17 @@
   <h1>Samsung Device Image</h1>
   <p class="lead">Official product images of Galaxy devices, as Samsung's Settings app shows them.
     Enter a model number, pick a colour, then right-click an image and choose <em>Save image as…</em></p>
+
+  <section class="credit" aria-labelledby="credit-h">
+    <p><strong id="credit-h">Credit required.</strong> Free to use, but wherever you publish an image from
+      here (an article, a post, a video, a shop listing, an ad, an app, a website), credit it there:</p>
+    <code class="line" id="credit-line">Image: Samsung Device Image by JeyKul (github.com/JeyKul/Samsung_Device_Image)</code>
+    <div class="actions">
+      <button type="button" id="copy-text">Copy credit</button>
+      <button type="button" id="copy-html">Copy as HTML</button>
+      <a href="https://github.com/JeyKul/Samsung_Device_Image/blob/main/LICENSE" target="_blank" rel="noopener">License</a>
+    </div>
+  </section>
 
   <form id="f">
     <input id="model" name="model" placeholder="Model number, e.g. SM-T970 or EI-T5600BBEGEU" autocomplete="off"
@@ -63,6 +93,15 @@
     label or box (<code>NP960XFG-KA1US</code>, <code>EI-T5600BBEGEU</code>, <code>RF23A9771SR/AA</code>).
     Images come from Samsung's servers and are Samsung's.</p>
 </main>
+<footer>
+  <strong>Samsung Device Image by JeyKul</strong> ·
+  <a href="https://github.com/JeyKul/Samsung_Device_Image">GitHub</a> ·
+  <a href="https://github.com/JeyKul/Samsung_Device_Image/blob/main/LICENSE">License</a><br>
+  Using an image from here? Credit "Samsung Device Image by JeyKul" wherever you publish it: in the caption, the
+  description, the credits or the image's source line. Images © Samsung Electronics Co., Ltd. Not affiliated
+  with Samsung.
+</footer>
+<div id="toast" role="status" aria-live="polite"></div>
 <script>
 const f = document.getElementById('f'), go = document.getElementById('go');
 const st = document.getElementById('status'), out = document.getElementById('out');
@@ -73,6 +112,27 @@ const q = params.get('model'), qc = params.get('color');
 if (q) model.value = q;
 
 function status(text, err) { st.textContent = text; st.className = err ? 'err' : ''; }
+
+const CREDIT_TEXT = 'Image: Samsung Device Image by JeyKul (github.com/JeyKul/Samsung_Device_Image)';
+const CREDIT_HTML = 'Image: <a href="https://github.com/JeyKul/Samsung_Device_Image">Samsung Device Image by JeyKul</a>';
+const toastEl = document.getElementById('toast');
+let toastTimer;
+function toast(text) {
+  toastEl.textContent = text;
+  toastEl.classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove('on'), 4000);
+}
+async function copy(text, done) {
+  try { await navigator.clipboard.writeText(text); toast(done); }
+  catch { toast('Copy failed: select the credit line and copy it'); }
+}
+document.getElementById('copy-text').addEventListener('click', () => copy(CREDIT_TEXT, 'Credit copied'));
+document.getElementById('copy-html').addEventListener('click', () => copy(CREDIT_HTML, 'Credit copied as HTML'));
+// saving or dragging an image: a reminder
+const remind = ev => { if (ev.target.closest && ev.target.closest('#out img')) toast('Remember to credit "Samsung Device Image by JeyKul" where you use it'); };
+document.addEventListener('contextmenu', remind);
+document.addEventListener('dragstart', remind);
 
 async function lookup(m, color) {
   out.replaceChildren();
@@ -111,6 +171,10 @@ async function lookup(m, color) {
       img.loading = 'lazy';
       const cap = document.createElement('figcaption');
       cap.textContent = im.name.replace(/_/g, ' ') + ' · ' + Math.round(im.size / 1024) + ' KB';
+      const by = document.createElement('span');
+      by.className = 'by';
+      by.textContent = 'Credit: Samsung Device Image by JeyKul';
+      cap.append(by);
       fig.append(img, cap);
       out.append(fig);
     }

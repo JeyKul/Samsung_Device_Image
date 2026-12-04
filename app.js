@@ -12,6 +12,59 @@ const MODEL_RE = /^[A-Z0-9][A-Z0-9/-]{3,23}$/;
 const NO_COLOUR = '00';            // a product without colour variants
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
+// Credit wherever an image from here is used (see LICENSE): in every API
+// answer, every image's headers and inside every PNG (tEXt chunks)
+const REPO = 'https://github.com/JeyKul/Samsung_Device_Image';
+const CREDIT = {
+  required: true,
+  text: `Image: Samsung Device Image by JeyKul (${REPO.replace('https://', '')})`,
+  html: `Image: <a href="${REPO}">Samsung Device Image by JeyKul</a>`,
+  notice: 'Free to use, but wherever you publish an image from here, credit "Samsung Device Image by JeyKul". The images belong to Samsung.',
+  license: `${REPO}/blob/main/LICENSE`,
+};
+const CREDIT_HEADERS = {
+  'X-Credit-Required': 'Samsung Device Image by JeyKul - ' + REPO,
+  Link: `<${CREDIT.license}>; rel="license"`,
+};
+const PNG_CREDIT = [
+  ['Source', `Samsung Device Image by JeyKul - ${REPO}`],
+  ['Copyright', 'Image (c) Samsung Electronics Co., Ltd.'],
+  ['Disclaimer', `Credit "Samsung Device Image by JeyKul" wherever this image is published. See ${CREDIT.license}`],
+];
+
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+const crc32 = bytes => {
+  let c = 0xFFFFFFFF;
+  for (const b of bytes) c = CRC_TABLE[(c ^ b) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+};
+
+// the PNG with the credit as text chunks right after its header (IHDR)
+function withCredit(png) {
+  const IHDR_END = 8 + 8 + 13 + 4;
+  if (png.length < IHDR_END || String.fromCharCode(...png.slice(12, 16)) !== 'IHDR') return png;
+  const enc = new TextEncoder();
+  const chunks = PNG_CREDIT.map(([key, text]) => {
+    const data = new Uint8Array([...enc.encode('tEXt' + key), 0, ...enc.encode(text)]);
+    const out = new Uint8Array(data.length + 8);
+    const v = new DataView(out.buffer);
+    v.setUint32(0, data.length - 4);
+    out.set(data, 4);
+    v.setUint32(4 + data.length, crc32(data));
+    return out;
+  });
+  const out = new Uint8Array(png.length + chunks.reduce((n, c) => n + c.length, 0));
+  let at = IHDR_END;
+  out.set(png.slice(0, IHDR_END));
+  for (const c of chunks) { out.set(c, at); at += c.length; }
+  out.set(png.slice(IHDR_END), at);
+  return out;
+}
+
 const ua = (lib, ver) =>
   `${CLIENT_MODEL}; ${BUILD}; com.samsung.android.scpm=${APP_VERSION}; android sdk=${SDK}, sw=${RELEASE}; ${lib}=${ver};`;
 
@@ -161,7 +214,7 @@ async function byCode(code) {
 }
 
 const json = (code, obj) => new Response(JSON.stringify(obj), {
-  status: code, headers: { 'Content-Type': 'application/json' },
+  status: code, headers: { 'Content-Type': 'application/json', ...CREDIT_HEADERS },
 });
 
 // Images already fetched, per isolate (the Cache API is not everywhere: it
@@ -195,6 +248,7 @@ export async function handle(request, page) {
         const smallest = imgs => [...imgs].sort((a, b) => a.file.size - b.file.size)[0];
         const imgs = [...(p.images || [])].sort((a, b) => b.file.size - a.file.size);
         return json(200, {
+          credit: CREDIT,
           modelCode: p.modelCode || model, model, marketingName: p.marketingName || model, color: colour,
           missing: wanted && wanted !== colour ? wanted : null,  // asked-for colour Samsung has no images of
           colors: codes.map(c => ({
@@ -216,7 +270,7 @@ export async function handle(request, page) {
           if (!it) return json(404, { error: 'no such image' });
           const r = await samsung(it.file.downloadApi);
           if (!r.ok) return json(502, { error: `image download failed (${r.status} ${await why(r)})` });
-          png = new Uint8Array(await r.arrayBuffer());
+          png = withCredit(new Uint8Array(await r.arrayBuffer()));
           pictures.set(key, png);
           if (pictures.size > 300) pictures.delete(pictures.keys().next().value);
         }
@@ -224,6 +278,7 @@ export async function handle(request, page) {
           headers: {
             'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400',
             'Content-Disposition': `inline; filename="${m[1]}_${m[2]}_${m[3]}.png"`,
+            ...CREDIT_HEADERS,
           },
         });
       }

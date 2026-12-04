@@ -31,6 +31,11 @@ is enough. A website, app or bot built on this code must show the same credit
 to its users. The images themselves still belong to Samsung. The full terms
 are in [LICENSE](LICENSE).
 
+Every image file carries the credit inside it (PNG text chunks `Source`,
+`Copyright`, `Disclaimer`, as exiftool and image viewers show them), every API
+answer has it in a `credit` field, and every response has an
+`X-Credit-Required` header and a `Link: <…LICENSE>; rel="license"` header.
+
 ## Run it
 
 **Locally** (Python 3, standard library only):

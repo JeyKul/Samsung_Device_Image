@@ -12,7 +12,7 @@ by their full product code (Galaxy Book, SmartTag, TVs, appliances), that code
 Standard library only:  python3 server.py [port]   (default 8080)
 The Samsung API flow is described in README.md.
 """
-import hashlib, json, os, re, secrets, string, sys, threading, time, urllib.error, urllib.request
+import hashlib, json, os, re, secrets, string, struct, sys, threading, time, urllib.error, urllib.request, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -25,6 +25,39 @@ CSC, CC3 = 'DBT', 'DEU'
 MODEL_RE = re.compile(r'^[A-Z0-9][A-Z0-9/-]{3,23}$')
 NO_COLOUR = '00'              # a product without colour variants
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+# Credit wherever an image from here is used (see LICENSE): in every API
+# answer, every image's headers and inside every PNG (tEXt chunks)
+REPO = 'https://github.com/JeyKul/Samsung_Device_Image'
+CREDIT = {
+    'required': True,
+    'text': 'Image: Samsung Device Image by JeyKul (github.com/JeyKul/Samsung_Device_Image)',
+    'html': f'Image: <a href="{REPO}">Samsung Device Image by JeyKul</a>',
+    'notice': 'Free to use, but wherever you publish an image from here, credit "Samsung Device Image by JeyKul".'
+              ' The images belong to Samsung.',
+    'license': f'{REPO}/blob/main/LICENSE',
+}
+CREDIT_HEADERS = {
+    'X-Credit-Required': f'Samsung Device Image by JeyKul - {REPO}',
+    'Link': f'<{CREDIT["license"]}>; rel="license"',
+}
+PNG_CREDIT = [
+    ('Source', f'Samsung Device Image by JeyKul - {REPO}'),
+    ('Copyright', 'Image (c) Samsung Electronics Co., Ltd.'),
+    ('Disclaimer', f'Credit "Samsung Device Image by JeyKul" wherever this image is published. See {CREDIT["license"]}'),
+]
+
+
+def with_credit(png):
+    """The PNG with the credit as text chunks right after its header (IHDR)"""
+    end = 8 + 8 + 13 + 4
+    if len(png) < end or png[12:16] != b'IHDR':
+        return png
+    chunks = b''
+    for key, text in PNG_CREDIT:
+        data = b'tEXt' + key.encode() + b'\0' + text.encode('latin-1')
+        chunks += struct.pack('>I', len(data) - 4) + data + struct.pack('>I', zlib.crc32(data))
+    return png[:end] + chunks + png[end:]
 
 
 def ua(lib, ver):
@@ -161,6 +194,7 @@ class Samsung:
                 if it['type'] == kind:
                     st, data = call('GET', self.odm_url() + it['file']['downloadApi'], self._auth())
                     if st == 200:
+                        data = with_credit(data)
                         self.images[key] = data
                         return data
                     raise RuntimeError(f'image download failed ({st})')
@@ -181,7 +215,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def json(self, code, obj):
-        self.send(code, 'application/json', json.dumps(obj).encode())
+        self.send(code, 'application/json', json.dumps(obj).encode(), CREDIT_HEADERS)
 
     def do_GET(self):
         u = urlparse(self.path)
@@ -211,6 +245,7 @@ class Handler(BaseHTTPRequestHandler):
                 slug = model.replace('/', '_')
                 imgs = sorted(p.get('images', []), key=lambda i: -i['file']['size'])
                 return self.json(200, {
+                    'credit': CREDIT,
                     'modelCode': p.get('modelCode', model), 'model': model,
                     'marketingName': p.get('marketingName', model), 'color': colour,
                     # asked-for colour Samsung has no images of
@@ -226,7 +261,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json(404, {'error': 'no such image'})
                 return self.send(200, 'image/png', data, {
                     'Content-Disposition': f'inline; filename="{m.group(1)}_{m.group(2)}_{m.group(3)}.png"',
-                    'Cache-Control': 'public, max-age=86400'})
+                    'Cache-Control': 'public, max-age=86400', **CREDIT_HEADERS})
             return self.json(404, {'error': 'not found'})
         except Exception as e:  # report Samsung-side failures to the page
             return self.json(502, {'error': str(e)})
