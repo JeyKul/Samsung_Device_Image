@@ -21,8 +21,8 @@ them, the same way Samsung's software on a Galaxy device does.
 ## Credit required
 
 Free to use, but wherever you use it, name it. If you publish or show an
-image or anything else you got through this project (the website or its API) (an article, a post, a video,
-a shop listing, an ad, an app, a website), credit it there:
+image or anything else you got from the website or its API (in an article, a
+post, a video, a shop listing, an ad, an app, a website), credit it there:
 
 > Image: Samsung Device Image by JeyKul (github.com/JeyKul/Samsung_Device_Image)
 
