@@ -18,6 +18,17 @@ colour picker for them: each code is one colour.
 The images belong to Samsung. This project only asks Samsung's servers for
 them, the same way Samsung's software on a Galaxy device does.
 
+## Using it commercially
+
+Free to use. If you use an image or anything else you got through this project (the website or its API) in
+commercial work (an article, a video, a shop listing, an ad, an app), name it
+there, for example:
+
+> Image: Samsung Device Image (github.com/JeyKul/Samsung_Device_Image)
+
+A credit in the caption, the description or the image's source line is
+enough. The images themselves still belong to Samsung.
+
 ## Run it
 
 **Locally** (Python 3, standard library only):
