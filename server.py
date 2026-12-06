@@ -10,11 +10,13 @@ by their full product code (Galaxy Book, SmartTag, TVs, appliances), that code
 (NP960XFG-KA1US, EI-T5600BBEGEU, RF23A9771SR/AA). In image paths "/" is "_".
 
 Standard library only:  python3 server.py [port]   (default 8080)
-The Samsung API flow is described in README.md.
+Where the images come from is described in README.md: Samsung's public support
+search and product store first, the product API only for what they lack.
 """
-import hashlib, json, os, re, secrets, string, struct, sys, threading, time, urllib.error, urllib.request, zlib
+import gzip, hashlib, json, os, re, secrets, struct, sys, threading, time, urllib.error, urllib.request, zlib
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 APP_ID = 'o5xg4fkos4'         # SCPMAgent's Samsung Cloud app id
 APP_VERSION = '3.3.11.2'      # SCPMAgent version
@@ -83,13 +85,237 @@ def call(method, url, headers, body=None):
         return e.code, e.read()
 
 
+STORE = 'https://resources.samsungosp.com/v1/products/'   # Samsung Account's public product store
+SUPPORT = 'https://esapi.samsung.com/support/search/suggestdetail/v6'
+US_SUPPORT = 'https://www.samsung.com/us/api/support/v2/accounts/me/search/query'
+KOREA_SUPPORT = 'https://sribsrch.ecom.samsung.com/estoresearch-api/v1/scom/sec/suggestedSupportSearch'
+KOREA_SITEMAP = 'https://www.samsung.com/sec/support/sitemap.xml'
+PUBLIC_UA = f'SamsungDeviceImage/1.0 (+{REPO})'
+# markets (last three letters of a retail code) the store most often keeps a
+# colour under, most likely first (from Galaxy Companion's device_image.py)
+MARKETS = ('EUB', 'XAR', 'XSA', 'KOO', 'INS', 'EUX', 'XEF', 'DBT', 'XEO', 'ITV',
+           'XEU', 'PHE', 'XXV', 'XID', 'ZTO', 'XME', 'XNZ', 'TGY', 'XTC', 'CHN')
+STORE_TRIES = 4               # retail codes tried in the store per colour
+SEARCH_PAGES = 5              # support search pages read per storefront at most
+LOOKUP_TTL = 6 * 3600
+SITEMAP_TTL = 24 * 3600
+STORE_TYPES = {'330': '1', '180': '2', '120': '3'}   # store resolution -> image type
+SKU_RE = re.compile(r'^(SM-[A-Z][0-9]{3}[A-Z0-9]{0,2})([A-Z]{2}[A-Z0-9]{4})$')
+
+
+def public_get(url, params=None, form=None, headers=None):
+    """(status, body) from one of Samsung's public servers"""
+    if params:
+        url += '?' + urlencode(params)
+    h = {'User-Agent': PUBLIC_UA, 'Accept-Encoding': 'gzip', **(headers or {})}
+    data = urlencode(form).encode() if form else None
+    if data:
+        h['Content-Type'] = 'application/x-www-form-urlencoded'
+    req = urllib.request.Request(url, data=data, headers=h)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            body = r.read()
+            if r.headers.get('Content-Encoding') == 'gzip':
+                body = gzip.decompress(body)
+            return r.status, body
+    except urllib.error.HTTPError as e:
+        return e.code, b''
+
+
+def retail_pattern(model):
+    """Retail codes of a model: model and six letters or digits. Wi-Fi tablets,
+    watches and earbuds add an N (SM-T970 -> SM-T970NDBEEUB), US unlocked
+    models drop the 1 (SM-S928U1 -> SM-S928UZKAXAA)."""
+    prefixes = {model}
+    if model.endswith('U1'):
+        prefixes.add(model[:-1])
+    if re.fullmatch(r'SM-[RTX][0-9]{3}', model):
+        prefixes.add(model + 'N')
+    return re.compile(rf"(?:{'|'.join(map(re.escape, sorted(prefixes)))})[A-Z0-9]{{6}}")
+
+
+def retail_colour(code):
+    """The two letters before a retail code's last four (SM-S928BZKGEUB: ZK)"""
+    c = code[-6:-4]
+    return c if len(code) >= 12 and c.isalpha() and c.isupper() else None
+
+
+def laptop_model(code):
+    """The model of a Galaxy Book: two letters, three digits, two to four letters
+    or digits (NP750XQA), bare or from a full code (NP750XQA-KB1UK -> NP750XQA)"""
+    m = code.split('-')[0]
+    return m if re.fullmatch(r'[A-Z]{2}[0-9]{3}[A-Z0-9]{2,4}', m) else None
+
+
+def storefronts(model):
+    """Support storefronts likely to list this model, most likely first"""
+    if not model.startswith('SM-'):
+        return ['uk', 'us', 'de']         # Galaxy Book
+    if re.fullmatch(r'SM-[A-Z][0-9]{4}', model):
+        return ['cn', 'hk']               # SM-S9280: China
+    if re.fullmatch(r'SM-[A-Z][0-9]{3}N', model):
+        return ['sec']                    # SM-S928N: Korea
+    if re.search(r'(U1?|W)$', model):
+        return ['us']
+    return ['uk', 'de', 'in']
+
+
+def market_rank(code):
+    return next((i for i, m in enumerate(MARKETS) if code.endswith(m)), len(MARKETS))
+
+
+def pki_product(p):
+    """A product API product in the form used here"""
+    return {'modelCode': p.get('modelCode', ''), 'marketingName': p.get('marketingName', ''),
+            'images': [{'type': i['type'], 'name': i.get('name', ''), 'size': i['file'].get('size'),
+                        'src': i['file']['downloadApi'], 'public': False}
+                       for i in p.get('images', []) if i.get('file', {}).get('downloadApi')]}
+
+
 class Samsung:
-    """One registered client, shared by all requests; the token is renewed by re-registering."""
+    """Samsung's product images, asked for as sparingly as possible:
+
+    1. the model's real retail codes from Samsung's public support search, one
+       request per model, so no colour is guessed;
+    2. each colour from the public product store Samsung Account uses for device
+       pictures (resources.samsungosp.com, static files): no account, no token;
+    3. only what the store lacks (unreleased models with Samsung's placeholder)
+       from the product API Samsung's Settings app uses through SCPMAgent, with a
+       made-up device's token, as one batched request for real codes."""
 
     def __init__(self):
-        self.lock = threading.Lock()
+        self.lock = threading.Lock()      # the token
         self.token, self.expires, self.odm = None, 0, None
         self.products, self.images = {}, {}
+        self.korea = (0, [])
+
+    # -- public sources ------------------------------------------------------
+
+    def search(self, model, site):
+        """Retail codes of a model that one support storefront lists"""
+        pattern = (re.compile(re.escape(model) + r'-[A-Z0-9]{3,6}') if laptop_model(model) == model
+                   else retail_pattern(model))
+        codes = set()
+        if site == 'us':
+            st, b = public_get(US_SUPPORT, {'input': model, 'experienceKey': 'samsung-support-answers',
+                                            'v': '20220511', 'version': 'PRODUCTION', 'locale': 'en',
+                                            'source': 'STANDARD'})
+            if st != 200:
+                raise RuntimeError(f'US support search failed ({st})')
+            for module in json.loads(b)['response']['modules']:
+                for result in module['results']:
+                    d = result['data']
+                    for c in (d.get('c_affiliatedModelSKUs') or []) + (d.get('c_compatibleModels') or []) + [d.get('sku') or '']:
+                        if pattern.fullmatch(c):
+                            codes.add(c)
+            return codes
+        if site == 'sec':
+            st, b = public_get(KOREA_SUPPORT, form={'query': model, 'clientCode': 'b2c', 'countryCode': 'sec',
+                                                    'storeID': '1', 'clientName': 'scom'},
+                               headers={'Origin': 'https://www.samsung.com',
+                                        'Referer': 'https://www.samsung.com/sec/support/'})
+            rows = json.loads(b)['response']['resultData']['suggestedSupportSearches']['results'] if st == 200 else []
+            codes = {r['SuppModelCode'] for r in rows if pattern.fullmatch(r.get('SuppModelCode') or '')}
+            if len(rows) >= 5 or not codes:   # five rows is all it answers: the rest from the sitemap
+                codes.update(c for c in self.korea_sitemap() if pattern.fullmatch(c))
+            return codes
+        prefix = model[:-1] if model.endswith('U1') else model
+        seen, start = set(), 0
+        for _ in range(SEARCH_PAGES):
+            st, b = public_get(SUPPORT, {'siteCd': site, 'suggestionValue': prefix, 'stage': 'front',
+                                         'start': start or ''})
+            if st != 200:
+                raise RuntimeError(f'support search {site} failed ({st})')
+            blocks = (json.loads(b)['response'].get('resultData') or {}).get('resultList') or []
+            rows = [row for block in blocks for row in block.get('contentList') or []]
+            found = {row.get('modelCode') or '' for row in rows}
+            if found <= seen:
+                break
+            seen |= found
+            codes.update(c for c in found if pattern.fullmatch(c))
+            start += len(rows)
+            total = max((int(block.get('resultCount') or 0) for block in blocks), default=0)
+            if not rows or (len(rows) < 100 and start >= total):
+                break
+        return codes
+
+    def korea_sitemap(self):
+        """Every code in Samsung Korea's support sitemap (4.5 MB, gzip on the wire), kept a day"""
+        at, codes = self.korea
+        if time.time() - at < SITEMAP_TTL:
+            return codes
+        st, b = public_get(KOREA_SITEMAP)
+        if st != 200:
+            return codes
+        codes = sorted({c.upper() for c in re.findall(r'/support/model[/.]([A-Za-z0-9-]+)', b.decode('utf-8', 'replace'))})
+        self.korea = (time.time(), codes)
+        return codes
+
+    def retail_codes(self, model):
+        """The model's retail codes from the first storefront that lists any"""
+        for site in storefronts(model):
+            try:
+                codes = self.search(model, site)
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+                continue
+            if codes:
+                return codes
+        return set()
+
+    def store_product(self, code):
+        """(colour, product) from the public store for a full product code or a bare model, or None"""
+        st, b = public_get(STORE + quote(code, safe='') + '.json')
+        if st in (403, 404):              # S3 answers a missing key with either
+            return None
+        if st != 200:
+            raise RuntimeError(f"Samsung's product store answered {st}")
+        j = json.loads(b)
+        images = []
+        for i in j.get('images') or []:
+            width = str(i.get('resolution', '')).split('x')[0]
+            if i.get('url') and width in STORE_TYPES:
+                images.append({'type': STORE_TYPES[width], 'name': f"Front_Image_{i['resolution']}",
+                               'size': None, 'src': i['url'], 'public': True})
+        if not images:
+            return None
+        mc = j.get('modelCode') or code
+        colour = (retail_colour(mc) if mc.startswith('SM-') else None) or NO_COLOUR
+        return colour, {'modelCode': mc, 'marketingName': j.get('marketingName', ''), 'images': images}
+
+    def resolve(self, codes, exact=''):
+        """{colour: product} for these retail codes: each colour from the public
+        store (its codes in the likeliest markets first, exact before all), the
+        colours the store lacks with one product API request for their codes"""
+        groups = {}
+        for c in codes:
+            colour = retail_colour(c)
+            if colour:
+                groups.setdefault(colour, set()).add(c)
+        groups = {k: sorted(v, key=lambda c: (c != exact, market_rank(c), c)) for k, v in groups.items()}
+
+        def first(item):
+            colour, candidates = item
+            for code in candidates[:STORE_TRIES]:
+                try:
+                    found = self.store_product(code)
+                except (OSError, ValueError, RuntimeError):
+                    continue                      # a hiccup: the next code
+                if found:
+                    return colour, found[1]
+            return colour, None
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            found = {k: p for k, p in pool.map(first, groups.items()) if p}
+        missing = [c for k, v in groups.items() if k not in found for c in v][:100]
+        if missing:
+            try:
+                for p in self._post('/pki/v1/products/fetch', {'modelCodes': missing}).get('products') or []:
+                    found.setdefault(p.get('color') or NO_COLOUR, pki_product(p))
+            except (OSError, ValueError, RuntimeError, KeyError):
+                pass
+        return found
+
+    # -- the product API (token) -----------------------------------------------
 
     def _register(self):
         st, b = call('GET', 'https://ers.samsungcloud.com/ers/v1/endpoints', {
@@ -118,9 +344,10 @@ class Samsung:
         self.expires = time.time() + int(tok.get('expiresIn', 3600)) - 60
 
     def _auth(self):
-        if not self.token or time.time() > self.expires:
-            self._register()
-        return {'User-Agent': ua('dos', DOS_SDK), 'Authorization': self.token, 'x-sc-network': 'wifi'}
+        with self.lock:
+            if not self.token or time.time() > self.expires:
+                self._register()
+            return {'User-Agent': ua('dos', DOS_SDK), 'Authorization': self.token, 'x-sc-network': 'wifi'}
 
     def _post(self, path, body):
         st, b = call('POST', self.odm_url() + path, self._auth(), body)
@@ -131,106 +358,94 @@ class Samsung:
             raise RuntimeError(f'product lookup failed ({st})')
         return json.loads(b)
 
-    def colours(self, model):
-        """{colour code: product} for every colour Samsung has images of.
-
-        There is no listing call. Colour codes are two letters (SM-S918BZKWXSP:
-        ZK; one market's code for a colour can differ from another's, e.g. a
-        Tab S7+ in Mystic Black is ZK or DB), so all 676 are asked for in
-        batches of 100, the most one request takes.
-
-        Products other than Galaxy phones, tablets and wearables (Galaxy Book,
-        SmartTag, TVs, appliances) are known only by their full product code
-        (NP960XFG-KA1US, EI-T5600BBEGEU), one colour per code, so a model that
-        does not start with SM- is looked up that way (the colour scan refuses
-        such names: 400 "Invalid request body")."""
-        with self.lock:
-            if model not in self.products:
-                galaxy = model.startswith('SM-')
-                if galaxy:
-                    try:
-                        found = self._scan(model)
-                    except RuntimeError as e:
-                        # Since 4 December 2026 Samsung refuses the colour scan to device
-                        # tokens (403 "allowedScope: scpm.device"). Then rebuild the list
-                        # from the full product code instead. The scan is tried first, so
-                        # colours return the moment Samsung allows it again.
-                        if '403' not in str(e):
-                            raise
-                        found = self._reconstruct(model)
-                    found = found or self._default(model) or self._by_code(model)
-                else:
-                    found = self._by_code(model) or self._default(model)
-                self.products[model] = found
-            return self.products[model]
-
-    def _scan(self, model):
-        codes = [a + b for a in string.ascii_uppercase for b in string.ascii_uppercase]
-        found = {}
-        for i in range(0, len(codes), 100):
-            pairs = [{'modelName': model, 'color': c} for c in codes[i:i + 100]]
-            j = self._post('/pki/v2/products/fetch-by-model-names-and-colors',
-                           {'modelNamesAndColors': pairs})
-            found.update((j.get('products') or {}).get(model) or {})
-        return found
-
-    def _reconstruct(self, model):
-        """Rebuild the colour list without the blocked scan: the default product
-        carries a full code (SM-S928B -> SM-S928BZK4EUB), whose two colour letters
-        are swapped for every code and looked up by product code, which Samsung
-        still allows (same request volume as the old scan)."""
-        d = (self._post('/pki/v2/products/fetch', {'modelNames': [model]})
-             .get('products') or {}).get(model)
-        if not d:
-            return {}
-        code, colour = d.get('modelCode') or '', d.get('color') or ''
-        if len(colour) != 2 or colour == NO_COLOUR:
-            return {colour or NO_COLOUR: d}
-        at = code.find(colour, max(0, len(model) - 2))  # where the colour sits in the code
-        if at < 0:
-            return {}
-        codes = [code[:at] + a + b + code[at + 2:]
-                 for a in string.ascii_uppercase for b in string.ascii_uppercase]
-        found = {}
-        for i in range(0, len(codes), 100):
-            for p in self._post('/pki/v1/products/fetch', {'modelCodes': codes[i:i + 100]}).get('products') or []:
-                found.setdefault(p.get('color') or NO_COLOUR, p)
-        return found
-
     def _default(self, model):
         # no colour variants known: the model's default product
         d = (self._post('/pki/v2/products/fetch', {'modelNames': [model]})
              .get('products') or {}).get(model)
-        return {d.get('color') or NO_COLOUR: d} if d else {}
+        return {d.get('color') or NO_COLOUR: pki_product(d)} if d else {}
 
     def _by_code(self, code):
         """The product with this full product code (also a full Galaxy one, SM-S918BZKWXSP)."""
         for p in self._post('/pki/v1/products/fetch', {'modelCodes': [code]}).get('products') or []:
             if p.get('modelCode') == code:
-                return {p.get('color') or NO_COLOUR: p}
+                return {p.get('color') or NO_COLOUR: pki_product(p)}
         return {}
 
     def odm_url(self):
         if not self.odm:
-            self._register()
+            with self.lock:
+                self._register()
         return self.odm
+
+    # -- lookups ----------------------------------------------------------------
+
+    def colours(self, model):
+        """{colour code: product} for every colour Samsung has images of, kept six hours.
+
+        Products other than Galaxy phones, tablets and wearables (Galaxy Book,
+        SmartTag, TVs, appliances) are known only by their full product code
+        (NP960XFG-KA1US, EI-T5600BBEGEU), one colour per code."""
+        hit = self.products.get(model)
+        if hit and time.time() < hit[0]:
+            return hit[1]
+        found = self._lookup(model)
+        if len(self.products) > 500:
+            self.products.clear()
+        self.products[model] = (time.time() + LOOKUP_TTL, found)
+        return found
+
+    def _lookup(self, model):
+        if not model.startswith('SM-'):
+            found = self.store_product(model)
+            if found:
+                return {found[0]: found[1]}
+            # a Galaxy Book by its bare model (NP750XQA), or by a code the store
+            # lacks: the model's full codes from the support search, then the store
+            base = laptop_model(model)
+            if base:
+                for code in sorted(self.retail_codes(base) - {model})[:STORE_TRIES]:
+                    try:
+                        found = self.store_product(code)
+                    except (OSError, ValueError, RuntimeError):
+                        continue
+                    if found:
+                        return {found[0]: found[1]}
+            return self._by_code(model) or self._default(model)
+        # a full product code (SM-S918BZKWXSP) is one colour of its model (SM-S918B)
+        sku = SKU_RE.match(model)
+        base = sku.group(1) if sku else model
+        codes = self.retail_codes(base) | ({model} if sku else set())
+        found = self.resolve(codes, model)
+        if found:
+            return found
+        # no retail code anywhere yet (an unreleased model): its default product
+        found = self.store_product(base)
+        if found:
+            return {found[0]: found[1]}
+        return self._default(base) or (self._by_code(model) if sku else {})
 
     def image(self, model, colour, kind):
         p = self.colours(model).get(colour)
         if not p:
             return None
-        with self.lock:
-            key = (model, colour, kind)
-            if key in self.images:
-                return self.images[key]
-            for it in p.get('images', []):
-                if it['type'] == kind:
-                    st, data = call('GET', self.odm_url() + it['file']['downloadApi'], self._auth())
-                    if st == 200:
-                        data = with_credit(data)
-                        self.images[key] = data
-                        return data
-                    raise RuntimeError(f'image download failed ({st})')
+        key = (model, colour, kind)
+        if key in self.images:
+            return self.images[key]
+        for it in p.get('images', []):
+            if it['type'] == kind:
+                if it['public']:
+                    if not it['src'].startswith(STORE):
+                        raise RuntimeError("Samsung's product store pointed somewhere else")
+                    st, data = public_get(it['src'])
+                else:
+                    st, data = call('GET', self.odm_url() + it['src'], self._auth())
+                if st == 200:
+                    data = with_credit(data)
+                    if len(self.images) > 300:
+                        self.images.clear()
+                    self.images[key] = data
+                    return data
+                raise RuntimeError(f'image download failed ({st})')
         return None
 
 
@@ -276,16 +491,16 @@ class Handler(BaseHTTPRequestHandler):
                     colour = 'ZK' if 'ZK' in cols else sorted(cols)[0]
                 p = cols[colour]
                 slug = model.replace('/', '_')
-                imgs = sorted(p.get('images', []), key=lambda i: -i['file']['size'])
+                imgs = sorted(p.get('images', []), key=lambda i: int(i['type']))  # 1 = largest
                 return self.json(200, {
                     'credit': CREDIT,
                     'modelCode': p.get('modelCode', model), 'model': model,
                     'marketingName': p.get('marketingName', model), 'color': colour,
                     # asked-for colour Samsung has no images of
                     'missing': wanted if wanted and wanted != colour else None,
-                    'colors': [{'code': c, 'thumb': f"img/{slug}/{c}/{min(v.get('images', []), key=lambda i: i['file']['size'])['type']}.png"
+                    'colors': [{'code': c, 'thumb': f"img/{slug}/{c}/{max(v.get('images', []), key=lambda i: int(i['type']))['type']}.png"
                                 if v.get('images') else None} for c, v in sorted(cols.items())],
-                    'images': [{'type': i['type'], 'name': i['name'], 'size': i['file']['size'],
+                    'images': [{'type': i['type'], 'name': i['name'], 'size': i['size'],
                                 'url': f"img/{slug}/{colour}/{i['type']}.png"} for i in imgs]})
             m = re.match(r'^/img/([A-Z0-9_-]{4,24})/([A-Z0-9]{2})/([0-9]+)\.png$', u.path)
             if m and MODEL_RE.match(m.group(1).replace('_', '/')):

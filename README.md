@@ -11,12 +11,15 @@ Galaxy Books, SmartTags, TVs and home appliances (the pictures Samsung's own
 apps and SmartThings show) work too, by their **full product code** from the
 label or box: `NP960XFG-KA1US`, `EI-T5600BBEGEU`, `QE55Q80CATXXU`,
 `RF23A9771SR/AA`. Samsung lists these only per product code, so there is no
-colour picker for them: each code is one colour.
+colour picker for them: each code is one colour. A Galaxy Book also works by
+its bare model number (`NP750XQA`): the support search finds its full codes.
 
 **Live:** https://samsungdeviceimage.vercel.app/?model=SM-T970
 
 The images belong to Samsung. This project only asks Samsung's servers for
-them, the same way Samsung's software on a Galaxy device does.
+them, the way Samsung's own software does, and as little as it can: mostly
+Samsung's public support search and the public product store Samsung Account
+uses for device pictures (see [How it works](#how-it-works)).
 
 ## Credit required
 
@@ -53,7 +56,8 @@ sends `/api/product` and `/img/...` to the function in `api/handler.js`.
 **On Cloudflare Workers:** `npx wrangler deploy` (entry `worker.js`). Since
 December 2026 Cloudflare answers this Worker's requests to Samsung's product
 server (`odm.samsungcloud.com`, on AWS) with its own `403 Forbidden`
-(`server: cloudflare`), so the Worker no longer works there.
+(`server: cloudflare`). Lookups no longer need that server, except for models
+the public store lacks, but the Worker has not been tried again since.
 
 `api/handler.js` and `worker.js` are thin entries around `app.js`, which does the work.
 A plain static page (GitHub Pages) cannot do this on its own: Samsung's
@@ -73,7 +77,54 @@ product code is `_` in image paths (`/img/RF23A9771SR_AA/00/1.png`).
 
 ## How it works
 
-Found by reading **SCPMAgent** (`com.samsung.android.scpm`, Samsung Cloud
+A lookup asks Samsung as little as it can, in this order (the method of
+`device_images.py`, by a friend of the project, and of the device picture in
+[Galaxy Companion](https://github.com/agcarbajo/galaxy-companion)):
+
+1. **Which colours exist: Samsung's public support search.** One request
+   for the model lists its real retail codes: `SM-S928BZKGEUB`, the model,
+   two colour letters, a variant letter and the three-letter market (CSC).
+   Which storefront depends on the model: the UK, German and Indian ones,
+   the US one for `U`/`U1`/`W` models, Korea for `N`, China and Hong Kong
+   for `SM-?####`.
+
+   ```
+   GET https://esapi.samsung.com/support/search/suggestdetail/v6?siteCd=uk&suggestionValue=SM-S928B&stage=front&start=
+   → {"response": {"resultData": {"resultList": [{"contentList": [{"modelCode": "SM-S928BZKGEUB"}, ...]}]}}}
+   ```
+
+   The US uses `https://www.samsung.com/us/api/support/v2/accounts/me/search/query`
+   (`c_affiliatedModelSKUs`), Korea a form POST to
+   `https://sribsrch.ecom.samsung.com/estoresearch-api/v1/scom/sec/suggestedSupportSearch`,
+   which answers five codes at most, so Korean models also read
+   `https://www.samsung.com/sec/support/sitemap.xml` (kept a day).
+
+2. **The images: Samsung Account's public product store.** Static JSON on
+   CloudFront, no account, registration or token:
+
+   ```
+   GET https://resources.samsungosp.com/v1/products/SM-S928BZKGEUB.json
+   → {"modelName": "SM-S928", "modelCode": "SM-S928BZKGEUB", "marketingName": "Galaxy S24 Ultra",
+      "images": [{"url": "https://resources.samsungosp.com/v1/products/images/SM-S928BZKGEUB_330x330.png",
+                  "resolution": "330x330"}, ...180x180, 120x120]}
+   ```
+
+   The store keeps a colour under some markets' codes only, so a colour's
+   codes are tried in the markets it most often has (`EUB`, `XAR`, `XSA`,
+   `KOO`, `INS`, ...), at most four, usually one. Products outside `SM-`
+   (`NP960XFG-KA1US`, `EI-T5600BBEGEU`, `RF23A9771SR%2FAA`) are there under
+   their full code; a bare model (`SM-T970`) gives its default colour.
+
+3. **Only what the store lacks: the product API.** An unreleased model with
+   Samsung's placeholder image has no retail code anywhere yet, and a colour
+   may be in no market tried; those go to the API Samsung's Settings app
+   uses (below), as one batched request for real codes.
+
+So a Galaxy model costs one search and one small file per colour, all from
+Samsung's public, cached servers. The old way asked the product API about
+all 676 two-letter colour codes for every model.
+
+The product API, found by reading **SCPMAgent** (`com.samsung.android.scpm`, Samsung Cloud
 Platform Manager), a system app on One UI: Settings registers with it, and it
 downloads the product data that Settings turns into `DeviceImage.png`. The
 classes that matter: `com.samsung.scsp.odm.dos.product.ScspProduct` (product
@@ -153,32 +204,14 @@ the SDK: `/pki/v2/products/fetch` and `/pki/v2/products/fetch-by-model-names-and
 
 ### Colours
 
-```
-POST {odm}/pki/v2/products/fetch-by-model-names-and-colors
-{"modelNamesAndColors": [{"modelName": "SM-T970", "color": "ZS"}, ...]}
-
-→ {"unregistered": [{"modelName": ..., "color": <codes Samsung does not know>}],
-   "products": {"SM-T970": {"ZS": {"modelCode": "SM-T970NZSAEUF", "images": [...]}, ...}}}
-```
-
 The colour code is two letters of the device's full product code, right after
 the model (`SM-S918BZKWXSP` → `ZK`) or after one more letter on some tablets
 (`SM-T970NDBEEUX` → `DB`). One colour can have different codes in different
-markets: a Tab S7+ in Mystic Black is `ZK` or `DB`. There is no call that lists
-a model's colours, so this project asks for all 676 two-letter codes in batches
-of 100, the most one request takes (above that: "You may have exceeded the
-maximum number of model codes"). `/pki/v2/products/fetch` with
-`{"modelNames": [...]}` gives the default colour in the same format.
-
-Since **4 December 2026** Samsung answers `fetch-by-model-names-and-colors`
-with `403 allowedScope: scpm.device` for the device token this project uses, so
-that call no longer lists colours. The project then rebuilds the list another
-way: `/pki/v2/products/fetch` still returns the model's default full product
-code (`SM-S928B` → `SM-S928BZK4EUB`), and `/pki/v1/products/fetch` by product
-code is still allowed, so it swaps the two colour letters in that code across
-all 676 combinations and asks for those — the same volume as the old scan, one
-CSC. The scan is still tried first, so full colours return automatically if
-Samsung lifts the restriction.
+markets: a Tab S7+ in Mystic Black is `ZK` or `DB`. The product API has no call
+that lists a model's colours (`fetch-by-model-names-and-colors` takes a list of
+guesses, and since 4 December 2026 refuses device tokens with `403
+allowedScope: scpm.device`), which is why the colours now come from the
+support search's real retail codes.
 
 ### Where a device keeps its colour
 

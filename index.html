@@ -170,7 +170,7 @@ async function lookup(m, color) {
       img.alt = j.marketingName + (plain ? '' : ' ' + j.color) + ' ' + im.name;
       img.loading = 'lazy';
       const cap = document.createElement('figcaption');
-      cap.textContent = im.name.replace(/_/g, ' ') + ' · ' + Math.round(im.size / 1024) + ' KB';
+      cap.textContent = im.name.replace(/_/g, ' ') + (im.size ? ' · ' + Math.round(im.size / 1024) + ' KB' : '');
       const by = document.createElement('span');
       by.className = 'by';
       by.textContent = 'Credit: Samsung Device Image by JeyKul';

@@ -1,5 +1,6 @@
 // Samsung Device Image: serves index.html, /api/product and /img/MODEL/COLOUR/TYPE.png
-// Same flow as server.py (see README.md). Runs on Vercel (api/handler.js) and
+// Same flow as server.py (see README.md): Samsung's public support search and
+// product store first, the product API only for what they lack. Runs on Vercel (api/handler.js) and
 // Cloudflare Workers (worker.js); both hand requests to handle() below.
 
 const APP_ID = 'o5xg4fkos4';        // SCPMAgent's Samsung Cloud app id
@@ -10,7 +11,6 @@ const CLIENT_MODEL = 'SM-T970', BUILD = 'T970XXS7DXH1', SDK = '30', RELEASE = '1
 const CSC = 'DBT', CC3 = 'DEU';
 const MODEL_RE = /^[A-Z0-9][A-Z0-9/-]{3,23}$/;
 const NO_COLOUR = '00';            // a product without colour variants
-const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
 // Credit wherever an image from here is used (see LICENSE): in every API
 // answer, every image's headers and inside every PNG (tEXt chunks)
@@ -121,7 +121,7 @@ async function register() {
 async function samsung(path, init = {}) {
   for (let attempt = 0; attempt < 2; attempt++) {
     if (!session || Date.now() > session.expires) {
-      // parallel requests (the colour scan) wait for one registration, not one each
+      // parallel requests wait for one registration, not one each
       registering ??= register().finally(() => { registering = null; });
       await registering;
     }
@@ -157,8 +157,8 @@ async function post(path, body) {
 }
 
 // One lookup per model and isolate: the page, its images and colour thumbnails
-// all need the same lookup, which costs 7 requests to Samsung for a Galaxy model.
-// (The Cache API does nothing on workers.dev, so this is kept in memory.)
+// all need the same lookup. (The Cache API does nothing on workers.dev, so
+// this is kept in memory.)
 const known = new Map();
 const LOOKUP_TTL = 6 * 3600 * 1000;
 
@@ -172,71 +172,239 @@ function lookup(model) {
   return found;
 }
 
-// {colour code: product} for every colour Samsung has images of. There is no
-// listing call. Colour codes are two letters (SM-S918BZKWXSP: ZK; one market's
-// code for a colour can differ from another's, e.g. a Tab S7+ in Mystic Black
-// is ZK or DB), so all 676 are asked for in batches of 100, the most one
-// request takes, in parallel.
-// Products other than Galaxy phones, tablets and wearables (Galaxy Book,
-// SmartTag, TVs, appliances) are known only by their full product code
-// (NP960XFG-KA1US, EI-T5600BBEGEU), one colour per code, so a model that does
-// not start with SM- is looked up that way (the colour scan refuses such names:
-// 400 "Invalid request body").
-async function colours(model) {
-  // Since 4 December 2026 Samsung refuses the colour scan to device tokens
-  // (403 "allowedScope: scpm.device"). Then rebuild the list from the full
-  // product code instead. The scan is tried first, so colours return the
-  // moment Samsung allows it again.
-  const scanOrReconstruct = m =>
-    scan(m).catch(e => { if (String(e.message).includes('403')) return reconstruct(m); throw e; });
-  const tries = model.startsWith('SM-') ? [scanOrReconstruct, defaultColour, byCode] : [byCode, defaultColour];
-  for (const t of tries) {
-    const found = await t(model);
-    if (Object.keys(found).length) return found;
-  }
-  return {};
+// ---- public sources: no account, no token --------------------------------
+
+const STORE = 'https://resources.samsungosp.com/v1/products/';  // Samsung Account's product store
+const SUPPORT = 'https://esapi.samsung.com/support/search/suggestdetail/v6';
+const US_SUPPORT = 'https://www.samsung.com/us/api/support/v2/accounts/me/search/query';
+const KOREA_SUPPORT = 'https://sribsrch.ecom.samsung.com/estoresearch-api/v1/scom/sec/suggestedSupportSearch';
+const KOREA_SITEMAP = 'https://www.samsung.com/sec/support/sitemap.xml';
+const PUBLIC_UA = `SamsungDeviceImage/1.0 (+${REPO})`;
+// markets (last three letters of a retail code) the store most often keeps a
+// colour under, most likely first (from Galaxy Companion's device_image.py)
+const MARKETS = ['EUB', 'XAR', 'XSA', 'KOO', 'INS', 'EUX', 'XEF', 'DBT', 'XEO', 'ITV',
+                 'XEU', 'PHE', 'XXV', 'XID', 'ZTO', 'XME', 'XNZ', 'TGY', 'XTC', 'CHN'];
+const STORE_TRIES = 4;        // retail codes tried in the store per colour
+const SEARCH_PAGES = 5;       // support search pages read per storefront at most
+const SITEMAP_TTL = 24 * 3600 * 1000;
+const STORE_TYPES = { 330: '1', 180: '2', 120: '3' };  // store resolution -> image type
+const SKU_RE = /^(SM-[A-Z][0-9]{3}[A-Z0-9]{0,2})([A-Z]{2}[A-Z0-9]{4})$/;
+
+const publicGet = (url, init = {}) =>
+  fetch(url, { ...init, headers: { 'User-Agent': PUBLIC_UA, ...(init.headers || {}) } });
+
+// Retail codes of a model: model and six letters or digits. Wi-Fi tablets,
+// watches and earbuds add an N (SM-T970 -> SM-T970NDBEEUB), US unlocked models
+// drop the 1 (SM-S928U1 -> SM-S928UZKAXAA)
+function retailPattern(model) {
+  const prefixes = new Set([model]);
+  if (model.endsWith('U1')) prefixes.add(model.slice(0, -1));
+  if (/^SM-[RTX][0-9]{3}$/.test(model)) prefixes.add(model + 'N');
+  const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`^(?:${[...prefixes].map(esc).join('|')})[A-Z0-9]{6}$`);
 }
 
-// Rebuild the colour list without the blocked scan: the default product carries
-// a full code (SM-S928B -> SM-S928BZK4EUB), whose two colour letters are swapped
-// for every code and looked up by product code (same volume as the old scan).
-async function reconstruct(model) {
-  const d = ((await post('/pki/v2/products/fetch', { modelNames: [model] })).products || {})[model];
-  if (!d) return {};
-  const code = d.modelCode || '', colour = d.color || '';
-  if (colour.length !== 2 || colour === NO_COLOUR) return { [colour || NO_COLOUR]: d };
-  const at = code.indexOf(colour, Math.max(0, model.length - 2));  // where the colour sits in the code
-  if (at < 0) return {};
-  const codes = [...LETTERS].flatMap(a => [...LETTERS].map(b => code.slice(0, at) + a + b + code.slice(at + 2)));
-  const batches = [];
-  for (let i = 0; i < codes.length; i += 100) batches.push(codes.slice(i, i + 100));
-  const results = await Promise.all(batches.map(b => post('/pki/v1/products/fetch', { modelCodes: b })));
+// the two letters before a retail code's last four (SM-S928BZKGEUB: ZK)
+const retailColour = code => {
+  const c = code.slice(-6, -4);
+  return code.length >= 12 && /^[A-Z]{2}$/.test(c) ? c : null;
+};
+
+// the model of a Galaxy Book: two letters, three digits, two to four letters
+// or digits (NP750XQA), bare or from a full code (NP750XQA-KB1UK -> NP750XQA)
+const laptopModel = code => {
+  const m = code.split('-')[0];
+  return /^[A-Z]{2}[0-9]{3}[A-Z0-9]{2,4}$/.test(m) ? m : null;
+};
+
+// support storefronts likely to list this model, most likely first
+function storefronts(model) {
+  if (!model.startsWith('SM-')) return ['uk', 'us', 'de'];   // Galaxy Book
+  if (/^SM-[A-Z][0-9]{4}$/.test(model)) return ['cn', 'hk'];  // SM-S9280: China
+  if (/^SM-[A-Z][0-9]{3}N$/.test(model)) return ['sec'];      // SM-S928N: Korea
+  if (/(U1?|W)$/.test(model)) return ['us'];
+  return ['uk', 'de', 'in'];
+}
+
+const marketRank = code => {
+  const i = MARKETS.findIndex(m => code.endsWith(m));
+  return i < 0 ? MARKETS.length : i;
+};
+
+let korea = { at: 0, codes: [] };
+
+// every code in Samsung Korea's support sitemap (4.5 MB), kept a day
+async function koreaSitemap() {
+  if (Date.now() - korea.at < SITEMAP_TTL) return korea.codes;
+  const r = await publicGet(KOREA_SITEMAP);
+  if (!r.ok) return korea.codes;
+  const xml = await r.text();
+  const codes = [...new Set([...xml.matchAll(/\/support\/model[/.]([A-Za-z0-9-]+)/g)].map(m => m[1].toUpperCase()))];
+  korea = { at: Date.now(), codes };
+  return codes;
+}
+
+// retail codes of a model that one support storefront lists
+async function search(model, site) {
+  const pattern = laptopModel(model) === model ? new RegExp(`^${model}-[A-Z0-9]{3,6}$`) : retailPattern(model);
+  const codes = new Set();
+  const keep = c => { if (c && pattern.test(c)) codes.add(c); };
+  if (site === 'us') {
+    const q = new URLSearchParams({ input: model, experienceKey: 'samsung-support-answers', v: '20220511',
+                                    version: 'PRODUCTION', locale: 'en', source: 'STANDARD' });
+    const r = await publicGet(`${US_SUPPORT}?${q}`);
+    if (!r.ok) throw new Error(`US support search failed (${r.status})`);
+    for (const module of (await r.json()).response.modules)
+      for (const { data: d } of module.results)
+        [...(d.c_affiliatedModelSKUs || []), ...(d.c_compatibleModels || []), d.sku].forEach(keep);
+    return codes;
+  }
+  if (site === 'sec') {
+    const r = await publicGet(KOREA_SUPPORT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: 'https://www.samsung.com',
+                 Referer: 'https://www.samsung.com/sec/support/' },
+      body: new URLSearchParams({ query: model, clientCode: 'b2c', countryCode: 'sec', storeID: '1', clientName: 'scom' }),
+    });
+    const rows = r.ok ? (await r.json()).response.resultData.suggestedSupportSearches.results : [];
+    rows.forEach(row => keep(row.SuppModelCode));
+    // five rows is all it answers: the rest from the sitemap
+    if (rows.length >= 5 || !codes.size) (await koreaSitemap()).forEach(keep);
+    return codes;
+  }
+  const prefix = model.endsWith('U1') ? model.slice(0, -1) : model;
+  const seen = new Set();
+  let start = 0;
+  for (let page = 0; page < SEARCH_PAGES; page++) {
+    const q = new URLSearchParams({ siteCd: site, suggestionValue: prefix, stage: 'front', start: start || '' });
+    const r = await publicGet(`${SUPPORT}?${q}`);
+    if (!r.ok) throw new Error(`support search ${site} failed (${r.status})`);
+    const blocks = ((await r.json()).response.resultData || {}).resultList || [];
+    const rows = blocks.flatMap(b => b.contentList || []);
+    const found = rows.map(row => row.modelCode || '');
+    if (found.every(c => seen.has(c))) break;
+    found.forEach(c => { seen.add(c); keep(c); });
+    start += rows.length;
+    const total = Math.max(0, ...blocks.map(b => Number(b.resultCount) || 0));
+    if (!rows.length || (rows.length < 100 && start >= total)) break;
+  }
+  return codes;
+}
+
+// the model's retail codes from the first storefront that lists any
+async function retailCodes(model) {
+  for (const site of storefronts(model)) {
+    try {
+      const codes = await search(model, site);
+      if (codes.size) return codes;
+    } catch {}
+  }
+  return new Set();
+}
+
+// [colour, product] from the public store for a full product code or a bare model, or null
+async function storeProduct(code) {
+  const r = await publicGet(STORE + encodeURIComponent(code) + '.json');
+  if (r.status === 403 || r.status === 404) return null;  // S3 answers a missing key with either
+  if (!r.ok) throw new Error(`Samsung's product store answered ${r.status}`);
+  const j = await r.json();
+  const images = (j.images || [])
+    .map(i => ({ i, width: String(i.resolution || '').split('x')[0] }))
+    .filter(({ i, width }) => i.url && STORE_TYPES[width])
+    .map(({ i, width }) => ({ type: STORE_TYPES[width], name: `Front_Image_${i.resolution}`,
+                              size: null, src: i.url, public: true }));
+  if (!images.length) return null;
+  const mc = j.modelCode || code;
+  return [(mc.startsWith('SM-') && retailColour(mc)) || NO_COLOUR,
+          { modelCode: mc, marketingName: j.marketingName || '', images }];
+}
+
+// a product API product in the form used here
+const pkiProduct = p => ({
+  modelCode: p.modelCode || '', marketingName: p.marketingName || '',
+  images: (p.images || []).filter(i => i.file && i.file.downloadApi)
+    .map(i => ({ type: i.type, name: i.name || '', size: i.file.size ?? null, src: i.file.downloadApi, public: false })),
+});
+
+// {colour: product} for these retail codes: each colour from the public store
+// (its codes in the likeliest markets first, exact before all), the colours the
+// store lacks with one product API request for their codes
+async function resolve(codes, exact) {
+  const groups = {};
+  for (const c of codes) {
+    const colour = retailColour(c);
+    if (colour) (groups[colour] ??= new Set()).add(c);
+  }
+  const sorted = Object.entries(groups).map(([colour, set]) => [colour,
+    [...set].sort((a, b) => (a !== exact) - (b !== exact) || marketRank(a) - marketRank(b) || a.localeCompare(b))]);
   const found = {};
-  for (const j of results)
-    for (const p of j.products || []) found[p.color || NO_COLOUR] ??= p;
+  const first = async ([colour, candidates]) => {
+    for (const code of candidates.slice(0, STORE_TRIES)) {
+      try {
+        const hit = await storeProduct(code);
+        if (hit) { found[colour] = hit[1]; return; }
+      } catch {}  // a hiccup: the next code
+    }
+  };
+  for (let i = 0; i < sorted.length; i += 4) await Promise.all(sorted.slice(i, i + 4).map(first));
+  const missing = sorted.filter(([c]) => !found[c]).flatMap(([, v]) => v).slice(0, 100);
+  if (missing.length) {
+    try {
+      for (const p of (await post('/pki/v1/products/fetch', { modelCodes: missing })).products || [])
+        found[p.color || NO_COLOUR] ??= pkiProduct(p);
+    } catch {}
+  }
   return found;
 }
 
-async function scan(model) {
-  const codes = [...LETTERS].flatMap(a => [...LETTERS].map(b => a + b));
-  const batches = [];
-  for (let i = 0; i < codes.length; i += 100) batches.push(codes.slice(i, i + 100));
-  const results = await Promise.all(batches.map(b => post('/pki/v2/products/fetch-by-model-names-and-colors',
-    { modelNamesAndColors: b.map(c => ({ modelName: model, color: c })) })));
-  return Object.assign({}, ...results.map(j => (j.products || {})[model] || {}));
+// {colour code: product} for every colour Samsung has images of: the model's
+// real retail codes from Samsung's public support search, each colour from the
+// public product store, the product API (with a made-up device's token) only
+// for what those lack. Products other than Galaxy phones, tablets and wearables
+// (Galaxy Book, SmartTag, TVs, appliances) are known only by their full product
+// code (NP960XFG-KA1US, EI-T5600BBEGEU), one colour per code.
+async function colours(model) {
+  const one = hit => hit ? { [hit[0]]: hit[1] } : null;
+  if (!model.startsWith('SM-')) {
+    const hit = one(await storeProduct(model));
+    if (hit) return hit;
+    // a Galaxy Book by its bare model (NP750XQA), or by a code the store
+    // lacks: the model's full codes from the support search, then the store
+    const base = laptopModel(model);
+    if (base) {
+      const codes = [...await retailCodes(base)].filter(c => c !== model).sort().slice(0, STORE_TRIES);
+      for (const code of codes) {
+        try { const h = one(await storeProduct(code)); if (h) return h; } catch {}
+      }
+    }
+    const c = await byCode(model);
+    return Object.keys(c).length ? c : defaultColour(model);
+  }
+  // a full product code (SM-S918BZKWXSP) is one colour of its model (SM-S918B)
+  const sku = model.match(SKU_RE);
+  const base = sku ? sku[1] : model;
+  const codes = await retailCodes(base);
+  if (sku) codes.add(model);
+  const found = await resolve(codes, model);
+  if (Object.keys(found).length) return found;
+  // no retail code anywhere yet (an unreleased model): its default product
+  const hit = one(await storeProduct(base));
+  if (hit) return hit;
+  const d = await defaultColour(base);
+  return Object.keys(d).length || !sku ? d : byCode(model);
 }
 
-// no colour variants known: the model's default product
+// no colour variants known: the model's default product (product API)
 async function defaultColour(model) {
   const d = ((await post('/pki/v2/products/fetch', { modelNames: [model] })).products || {})[model];
-  return d ? { [d.color || NO_COLOUR]: d } : {};
+  return d ? { [d.color || NO_COLOUR]: pkiProduct(d) } : {};
 }
 
-// the product with this full product code (also a full Galaxy one, SM-S918BZKWXSP)
+// the product with this full product code (product API)
 async function byCode(code) {
   const p = ((await post('/pki/v1/products/fetch', { modelCodes: [code] })).products || [])
     .find(p => p.modelCode === code);
-  return p ? { [p.color || NO_COLOUR]: p } : {};
+  return p ? { [p.color || NO_COLOUR]: pkiProduct(p) } : {};
 }
 
 const json = (code, obj) => new Response(JSON.stringify(obj), {
@@ -271,8 +439,8 @@ export async function handle(request, page) {
         if (!cols[colour]) colour = cols.ZK ? 'ZK' : codes[0];
         const p = cols[colour];
         const slug = model.replace(/\//g, '_');  // "/" in product codes (RF23A9771SR/AA)
-        const smallest = imgs => [...imgs].sort((a, b) => a.file.size - b.file.size)[0];
-        const imgs = [...(p.images || [])].sort((a, b) => b.file.size - a.file.size);
+        const smallest = imgs => [...imgs].sort((a, b) => b.type - a.type)[0];  // type 3 = 120x120
+        const imgs = [...(p.images || [])].sort((a, b) => a.type - b.type);
         return json(200, {
           credit: CREDIT,
           modelCode: p.modelCode || model, model, marketingName: p.marketingName || model, color: colour,
@@ -281,7 +449,7 @@ export async function handle(request, page) {
             code: c,
             thumb: (cols[c].images || []).length ? `img/${slug}/${c}/${smallest(cols[c].images).type}.png` : null,
           })),
-          images: imgs.map(i => ({ type: i.type, name: i.name, size: i.file.size,
+          images: imgs.map(i => ({ type: i.type, name: i.name, size: i.size,
                                    url: `img/${slug}/${colour}/${i.type}.png` })),
         });
       }
@@ -294,7 +462,8 @@ export async function handle(request, page) {
           const p = (await lookup(m[1].replace(/_/g, '/')))[m[2]];
           const it = p && (p.images || []).find(i => i.type === m[3]);
           if (!it) return json(404, { error: 'no such image' });
-          const r = await samsung(it.file.downloadApi);
+          if (it.public && !it.src.startsWith(STORE)) return json(502, { error: "Samsung's product store pointed somewhere else" });
+          const r = it.public ? await publicGet(it.src) : await samsung(it.src);
           if (!r.ok) return json(502, { error: `image download failed (${r.status} ${await why(r)})` });
           png = withCredit(new Uint8Array(await r.arrayBuffer()));
           pictures.set(key, png);
