@@ -3,7 +3,8 @@
 
 Serves index.html and two endpoints:
   GET /api/product?model=SM-T970[&color=ZS]   colours and image links
-  GET /img/SM-T970/ZS/1.png                    an image (type 1 = 330x330, 2 = 180x180, 3 = 120x120)
+  GET /img/SM-T970/ZS/1.png                    an image (type 0 = 1920x1280 where Samsung's shop has it,
+                                                1 = 330x330, 2 = 180x180, 3 = 120x120)
 
 A model is a Galaxy model number (SM-T970) or, for products Samsung lists only
 by their full product code (Galaxy Book, SmartTag, TVs, appliances), that code
@@ -101,6 +102,20 @@ LOOKUP_TTL = 6 * 3600
 SITEMAP_TTL = 24 * 3600
 STORE_TYPES = {'330': '1', '180': '2', '120': '3'}   # store resolution -> image type
 SKU_RE = re.compile(r'^(SM-[A-Z][0-9]{3}[A-Z0-9]{0,2})([A-Z]{2}[A-Z0-9]{4})$')
+# Full resolution (1920x1280, transparent): a colour's support page on samsung.com
+# shows the shop's gallery image of that product code, which Samsung's image
+# server hands out at its original size
+IMAGES = 'https://images.samsung.com/is/image/samsung/'
+HD_TYPE = '0'
+HD_TRIES = 6                  # support pages read per colour at most
+HD_TTL = 24 * 3600
+PAGE_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36'
+# countries whose samsung.com shop sells a market's products (last three letters of a retail code)
+SHOP_SITES = {'EUB': ('uk', 'de'), 'EUE': ('de',), 'EUX': ('de',), 'DBT': ('de',), 'XEU': ('uk',),
+              'XEF': ('fr',), 'ITV': ('it',), 'PHE': ('es',), 'XEO': ('pl',), 'INS': ('in',),
+              'XSA': ('au',), 'XNZ': ('nz',), 'XID': ('id',), 'XXV': ('vn',), 'XTC': ('ph',),
+              'XME': ('ae',), 'TGY': ('hk',), 'ZTO': ('br',)}
+GALLERY_RE = re.compile(r'//images\.samsung\.com/is/image/samsung/(p6pim/[A-Za-z0-9/._-]+)')
 
 
 def public_get(url, params=None, form=None, headers=None):
@@ -160,6 +175,15 @@ def storefronts(model):
     return ['uk', 'de', 'in']
 
 
+def gallery_image(html, code):
+    """The gallery image of this product code on a support page, or None"""
+    c = code.lower()
+    for path in GALLERY_RE.findall(html):
+        if c in path:
+            return f'{IMAGES}{path}?fmt=png-alpha'
+    return None
+
+
 def market_rank(code):
     return next((i for i, m in enumerate(MARKETS) if code.endswith(m)), len(MARKETS))
 
@@ -188,6 +212,7 @@ class Samsung:
         self.token, self.expires, self.odm = None, 0, None
         self.products, self.images = {}, {}
         self.korea = (0, [])
+        self.hd = {}                      # model code -> (time, full-resolution URL or None)
 
     # -- public sources ------------------------------------------------------
 
@@ -301,7 +326,7 @@ class Samsung:
                 except (OSError, ValueError, RuntimeError):
                     continue                      # a hiccup: the next code
                 if found:
-                    return colour, found[1]
+                    return colour, {**found[1], 'codes': candidates}
             return colour, None
 
         with ThreadPoolExecutor(max_workers=4) as pool:
@@ -310,7 +335,8 @@ class Samsung:
         if missing:
             try:
                 for p in self._post('/pki/v1/products/fetch', {'modelCodes': missing}).get('products') or []:
-                    found.setdefault(p.get('color') or NO_COLOUR, pki_product(p))
+                    found.setdefault(p.get('color') or NO_COLOUR,
+                                     {**pki_product(p), 'codes': groups.get(p.get('color'), [])})
             except (OSError, ValueError, RuntimeError, KeyError):
                 pass
         return found
@@ -424,6 +450,32 @@ class Samsung:
             return {found[0]: found[1]}
         return self._default(base) or (self._by_code(model) if sku else {})
 
+    def hd_url(self, p):
+        """A colour's full-resolution image URL, or None: its codes in the likeliest
+        shops first, a few support pages at most; kept a day"""
+        code = p.get('modelCode') or ''
+        if not code.startswith('SM-'):
+            return None
+        hit = self.hd.get(code)
+        if hit and time.time() - hit[0] < HD_TTL:
+            return hit[1]
+        codes = sorted({code, *p.get('codes', [])}, key=lambda c: (c != code, market_rank(c), c))
+        pages = [(c, site) for c in codes for site in SHOP_SITES.get(c[-3:], ())][:HD_TRIES]
+        url, failed = None, False
+        for c, site in pages:
+            st, body = public_get(f'https://www.samsung.com/{site}/support/model/{c}/', headers={'User-Agent': PAGE_UA})
+            if st == 200:
+                url = gallery_image(body.decode('utf-8', 'replace'), c)
+                if url:
+                    break
+            elif st != 404:
+                failed = True
+        if url or not failed:             # a hiccup is asked again next time
+            if len(self.hd) > 2000:
+                self.hd.clear()
+            self.hd[code] = (time.time(), url)
+        return url
+
     def image(self, model, colour, kind):
         p = self.colours(model).get(colour)
         if not p:
@@ -431,6 +483,14 @@ class Samsung:
         key = (model, colour, kind)
         if key in self.images:
             return self.images[key]
+        if kind == HD_TYPE:               # 1-2 MB: not kept
+            url = self.hd_url(p)
+            if not url or not url.startswith(IMAGES):
+                return None
+            st, data = public_get(url, headers={'User-Agent': PAGE_UA})
+            if st != 200 or not data.startswith(b'\x89PNG'):
+                raise RuntimeError(f'image download failed ({st})')
+            return with_credit(data)
         for it in p.get('images', []):
             if it['type'] == kind:
                 if it['public']:
@@ -492,6 +552,8 @@ class Handler(BaseHTTPRequestHandler):
                 p = cols[colour]
                 slug = model.replace('/', '_')
                 imgs = sorted(p.get('images', []), key=lambda i: int(i['type']))  # 1 = largest
+                if samsung.hd_url(p):
+                    imgs.insert(0, {'type': HD_TYPE, 'name': 'Full_resolution_1920x1280', 'size': None})
                 return self.json(200, {
                     'credit': CREDIT,
                     'modelCode': p.get('modelCode', model), 'model': model,

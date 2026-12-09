@@ -1,4 +1,5 @@
 // Samsung Device Image: serves index.html, /api/product and /img/MODEL/COLOUR/TYPE.png
+// (type 0 = 1920x1280 where Samsung's shop has it, 1 = 330x330, 2 = 180x180, 3 = 120x120)
 // Same flow as server.py (see README.md): Samsung's public support search and
 // product store first, the product API only for what they lack. Runs on Vercel (api/handler.js) and
 // Cloudflare Workers (worker.js); both hand requests to handle() below.
@@ -189,6 +190,18 @@ const SEARCH_PAGES = 5;       // support search pages read per storefront at mos
 const SITEMAP_TTL = 24 * 3600 * 1000;
 const STORE_TYPES = { 330: '1', 180: '2', 120: '3' };  // store resolution -> image type
 const SKU_RE = /^(SM-[A-Z][0-9]{3}[A-Z0-9]{0,2})([A-Z]{2}[A-Z0-9]{4})$/;
+// Full resolution (1920x1280, transparent): a colour's support page on
+// samsung.com shows the shop's gallery image of that product code, which
+// Samsung's image server hands out at its original size
+const IMAGES = 'https://images.samsung.com/is/image/samsung/';
+const HD_TYPE = '0';
+const HD_TRIES = 6;           // support pages read per colour at most
+const HD_TTL = 24 * 3600 * 1000;
+const PAGE_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
+// countries whose samsung.com shop sells a market's products (last three letters of a retail code)
+const SHOP_SITES = { EUB: ['uk', 'de'], EUE: ['de'], EUX: ['de'], DBT: ['de'], XEU: ['uk'], XEF: ['fr'],
+                     ITV: ['it'], PHE: ['es'], XEO: ['pl'], INS: ['in'], XSA: ['au'], XNZ: ['nz'],
+                     XID: ['id'], XXV: ['vn'], XTC: ['ph'], XME: ['ae'], TGY: ['hk'], ZTO: ['br'] };
 
 const publicGet = (url, init = {}) =>
   fetch(url, { ...init, headers: { 'User-Agent': PUBLIC_UA, ...(init.headers || {}) } });
@@ -342,7 +355,7 @@ async function resolve(codes, exact) {
     for (const code of candidates.slice(0, STORE_TRIES)) {
       try {
         const hit = await storeProduct(code);
-        if (hit) { found[colour] = hit[1]; return; }
+        if (hit) { found[colour] = { ...hit[1], codes: candidates }; return; }
       } catch {}  // a hiccup: the next code
     }
   };
@@ -351,10 +364,46 @@ async function resolve(codes, exact) {
   if (missing.length) {
     try {
       for (const p of (await post('/pki/v1/products/fetch', { modelCodes: missing })).products || [])
-        found[p.color || NO_COLOUR] ??= pkiProduct(p);
+        found[p.color || NO_COLOUR] ??= { ...pkiProduct(p), codes: groups[p.color] ? [...groups[p.color]] : [] };
     } catch {}
   }
   return found;
+}
+
+// the gallery image of this product code on a support page
+// (//images.samsung.com/is/image/samsung/p6pim/uk/2401/gallery/uk-...-sm-s928bzkgeub-539463970)
+function galleryImage(html, code) {
+  const c = code.toLowerCase();
+  for (const m of html.matchAll(/\/\/images\.samsung\.com\/is\/image\/samsung\/(p6pim\/[A-Za-z0-9\/._-]+)/g))
+    if (m[1].includes(c)) return `${IMAGES}${m[1]}?fmt=png-alpha`;
+  return null;
+}
+
+// a colour's full-resolution image URL, or null: its codes in the likeliest
+// shops first, a few support pages at most; kept a day
+const hdKnown = new Map();
+async function hdUrl(p) {
+  const code = p.modelCode || '';
+  if (!code.startsWith('SM-')) return null;
+  const hit = hdKnown.get(code);
+  if (hit && Date.now() < hit.until) return hit.url;
+  const codes = [...new Set([code, ...(p.codes || [])])]
+    .sort((a, b) => (a !== code) - (b !== code) || marketRank(a) - marketRank(b) || a.localeCompare(b));
+  const pages = codes.flatMap(c => (SHOP_SITES[c.slice(-3)] || []).map(site => [c, site])).slice(0, HD_TRIES);
+  let url = null, failed = false;
+  for (const [c, site] of pages) {
+    try {
+      const r = await fetch(`https://www.samsung.com/${site}/support/model/${c}/`, { headers: { 'User-Agent': PAGE_UA } });
+      if (r.ok) { url = galleryImage(await r.text(), c); if (url) break; }
+      else if (r.status !== 404) failed = true;
+    } catch { failed = true; }
+  }
+  // a hiccup is asked again next time; "there is none" is kept a day
+  if (url || !failed) {
+    hdKnown.set(code, { url, until: Date.now() + HD_TTL });
+    if (hdKnown.size > 2000) hdKnown.delete(hdKnown.keys().next().value);
+  }
+  return url;
 }
 
 // {colour code: product} for every colour Samsung has images of: the model's
@@ -441,6 +490,8 @@ export async function handle(request, page) {
         const slug = model.replace(/\//g, '_');  // "/" in product codes (RF23A9771SR/AA)
         const smallest = imgs => [...imgs].sort((a, b) => b.type - a.type)[0];  // type 3 = 120x120
         const imgs = [...(p.images || [])].sort((a, b) => a.type - b.type);
+        if (await hdUrl(p).catch(() => null))
+          imgs.unshift({ type: HD_TYPE, name: 'Full_resolution_1920x1280', size: null });
         return json(200, {
           credit: CREDIT,
           modelCode: p.modelCode || model, model, marketingName: p.marketingName || model, color: colour,
@@ -460,13 +511,22 @@ export async function handle(request, page) {
         let png = pictures.get(key);
         if (!png) {
           const p = (await lookup(m[1].replace(/_/g, '/')))[m[2]];
-          const it = p && (p.images || []).find(i => i.type === m[3]);
-          if (!it) return json(404, { error: 'no such image' });
-          if (it.public && !it.src.startsWith(STORE)) return json(502, { error: "Samsung's product store pointed somewhere else" });
-          const r = it.public ? await publicGet(it.src) : await samsung(it.src);
-          if (!r.ok) return json(502, { error: `image download failed (${r.status} ${await why(r)})` });
-          png = withCredit(new Uint8Array(await r.arrayBuffer()));
-          pictures.set(key, png);
+          if (p && m[3] === HD_TYPE) {
+            const src = await hdUrl(p);
+            if (!src || !src.startsWith(IMAGES)) return json(404, { error: 'no full-resolution image' });
+            const r = await fetch(src, { headers: { 'User-Agent': PAGE_UA } });
+            const bytes = new Uint8Array(await r.arrayBuffer());
+            if (!r.ok || bytes[0] !== 0x89 || bytes[1] !== 0x50) return json(502, { error: `image download failed (${r.status})` });
+            png = withCredit(bytes);
+          } else {
+            const it = p && (p.images || []).find(i => i.type === m[3]);
+            if (!it) return json(404, { error: 'no such image' });
+            if (it.public && !it.src.startsWith(STORE)) return json(502, { error: "Samsung's product store pointed somewhere else" });
+            const r = it.public ? await publicGet(it.src) : await samsung(it.src);
+            if (!r.ok) return json(502, { error: `image download failed (${r.status} ${await why(r)})` });
+            png = withCredit(new Uint8Array(await r.arrayBuffer()));
+          }
+          if (m[3] !== HD_TYPE) pictures.set(key, png);  // full resolution is 1-2 MB: not kept
           if (pictures.size > 300) pictures.delete(pictures.keys().next().value);
         }
         return new Response(png, {

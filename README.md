@@ -4,7 +4,9 @@ Get the official product image of a Galaxy device, the one Samsung's Settings
 app shows under *About phone/tablet*, from Samsung's own servers.
 
 Enter a model number (`SM-T970`, `SM-S918B`, `SM-R930`, ...), pick a colour, get
-the three sizes Samsung keeps (330×330, 180×180, 120×120 PNG), right-click →
+the full-resolution image from Samsung's shop (1920×1280, transparent PNG)
+where there is one, and the three sizes Samsung's product store keeps
+(330×330, 180×180, 120×120 PNG), right-click →
 *Save image as…*.
 
 Galaxy Books, SmartTags, TVs and home appliances (the pictures Samsung's own
@@ -70,7 +72,7 @@ Endpoints, in every version:
 |---|---|
 | `/` | the page |
 | `/api/product?model=SM-T970&color=ZS` | `{modelCode, model, marketingName, color, colors: [{code, thumb}], images: [{type, name, size, url}]}`; without `color`, black (`ZK`) or the first one |
-| `/img/SM-T970/ZS/1.png` | the image (`1` = 330×330, `2` = 180×180, `3` = 120×120) |
+| `/img/SM-T970/ZS/1.png` | the image (`0` = 1920×1280 where Samsung's shop has it, `1` = 330×330, `2` = 180×180, `3` = 120×120) |
 
 For a product without colour variants the colour is `00`, and a `/` in a
 product code is `_` in image paths (`/img/RF23A9771SR_AA/00/1.png`).
@@ -115,7 +117,21 @@ A lookup asks Samsung as little as it can, in this order (the method of
    (`NP960XFG-KA1US`, `EI-T5600BBEGEU`, `RF23A9771SR%2FAA`) are there under
    their full code; a bare model (`SM-T970`) gives its default colour.
 
-3. **Only what the store lacks: the product API.** An unreleased model with
+3. **Full resolution: Samsung's shop gallery.** Each colour's support page
+   (`https://www.samsung.com/uk/support/model/SM-S928BZKGEUB/`) shows the
+   shop's gallery image of that code, and Samsung's image server hands it out
+   at its original size, 1920×1280 with a transparent background:
+
+   ```
+   https://images.samsung.com/is/image/samsung/p6pim/uk/2401/gallery/uk-galaxy-s24-ultra-491396-sm-s928bzkgeub-539463970?fmt=png-alpha
+   ```
+
+   Only codes a country's shop sells have one, so a colour's codes are tried
+   in the shops of their markets (`EUB` → uk, de; `INS` → in; `XEF` → fr; ...),
+   six pages at most, and the answer is kept a day. Without one, the 330×330
+   store image is the largest.
+
+4. **Only what the store lacks: the product API.** An unreleased model with
    Samsung's placeholder image has no retail code anywhere yet, and a colour
    may be in no market tried; those go to the API Samsung's Settings app
    uses (below), as one batched request for real codes.

@@ -36,6 +36,7 @@
   figure { margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: 12px;
            padding: 16px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
   figure img { max-width: 100%; height: auto; background: #fff; border-radius: 8px; }
+  figure.full { grid-column: 1 / -1; }  /* the 1920x1280 image: a row of its own */
   figcaption { font-size: .9rem; color: var(--muted); text-align: center; }
   .hint { font-size: .9rem; color: var(--muted); margin-top: 20px; }
   #colors { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
@@ -165,6 +166,7 @@ async function lookup(m, color) {
     }));
     for (const im of j.images) {
       const fig = document.createElement('figure');
+      if (im.type === '0') fig.className = 'full';
       const img = document.createElement('img');
       img.src = im.url;
       img.alt = j.marketingName + (plain ? '' : ' ' + j.color) + ' ' + im.name;
